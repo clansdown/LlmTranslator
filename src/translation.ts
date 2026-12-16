@@ -215,7 +215,6 @@ interface TranslationDomRefs {
     replyQuoteRemoveBtn: HTMLButtonElement | null;
     replyToBtn: HTMLButtonElement | null;
     alternativesContainer: HTMLElement | null;
-    addTranslationAlternativeBtn: HTMLButtonElement | null;
     sectionTabs: Map<SectionTab, HTMLButtonElement>;
     sectionContentEl: HTMLElement | null;
     sectionBodies: Map<string, HTMLElement>;
@@ -241,6 +240,7 @@ interface TranslationAlternativeRefs {
     quickQuestionBtn: HTMLButtonElement | null;
     replyBtn: HTMLButtonElement | null;
     regenerateBtn: HTMLButtonElement | null;
+    addTranslationAlternativeBtn: HTMLButtonElement | null;
     removeBtn: HTMLButtonElement | null;
     retryBtn: HTMLButtonElement | null;
 }
@@ -2934,6 +2934,7 @@ function createTranslationAlternativeColumn(translation: Translation, entry: Tra
         quickQuestionBtn: root.querySelector('.quick-question-btn') as HTMLButtonElement | null,
         replyBtn: null,
         regenerateBtn: root.querySelector('.regenerate-translation-btn') as HTMLButtonElement | null,
+        addTranslationAlternativeBtn: root.querySelector('.add-translation-alternative-btn') as HTMLButtonElement | null,
         removeBtn: root.querySelector('.remove-alternative-btn') as HTMLButtonElement | null,
         retryBtn: root.querySelector('.retry-alternative-btn') as HTMLButtonElement | null
     };
@@ -2981,6 +2982,11 @@ function createTranslationAlternativeColumn(translation: Translation, entry: Tra
     if (refs.regenerateBtn) {
         refs.regenerateBtn.addEventListener('click', function(): void {
             void regenerateTranslationAlternative(translationId, entryId);
+        });
+    }
+    if (refs.addTranslationAlternativeBtn && (translation.pill === 'input' || translation.pill === 'output')) {
+        refs.addTranslationAlternativeBtn.addEventListener('click', function(): void {
+            void addTranslationAlternativeWithPicker(translationId);
         });
     }
     if (refs.removeBtn) {
@@ -3721,7 +3727,6 @@ function renderTranslationItem(container: HTMLElement, translation: Translation,
             replyQuoteRemoveBtn: element.querySelector('.translation-reply-remove-btn') as HTMLButtonElement | null,
             replyToBtn: element.querySelector('.reply-to-btn') as HTMLButtonElement | null,
             alternativesContainer: element.querySelector('.translation-alternatives-container') as HTMLElement | null,
-            addTranslationAlternativeBtn: element.querySelector('.add-translation-alternative-btn') as HTMLButtonElement | null,
             sectionTabs: sectionTabs,
             sectionContentEl: element.querySelector('.translation-section-content') as HTMLElement | null,
             sectionBodies: new Map<string, HTMLElement>(),
@@ -3863,11 +3868,6 @@ function wireTranslationItemControls(translation: Translation, refs: Translation
     }
     if (refs.stopGenerationBtn) {
         refs.stopGenerationBtn.addEventListener('click', function(): void { stopGeneration(translationId); });
-    }
-    if (refs.addTranslationAlternativeBtn && (translation.pill === 'input' || translation.pill === 'output')) {
-        refs.addTranslationAlternativeBtn.addEventListener('click', function(): void {
-            void addTranslationAlternativeWithPicker(translationId);
-        });
     }
     refs.sectionTabs.forEach(function(button: HTMLButtonElement, section: SectionTab): void {
         button.addEventListener('click', function(): void {

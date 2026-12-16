@@ -386,32 +386,72 @@ function deriveEntryStatus(entry: LegacyTranslationEntry, translation: Translati
 }
 
 /**
- * Normalizes the interpretations array for one translation entry.
+ * Normalizes one interpretation object in place, preserving its identity.
+ * @param {Translation} translation - Owning translation
+ * @param {string} entryId - Stable entry id
+ * @param {object} target - Interpretation object to mutate
+ * @param {number} index - Interpretation index
+ * @returns {InterpretationAlternative} The same object, normalized
+ */
+function normalizeInterpretationInPlace(
+    translation: Translation,
+    entryId: string,
+    target: object,
+    index: number
+): InterpretationAlternative {
+    const existing = target as Partial<InterpretationAlternative>;
+    if (typeof existing.id !== 'string' || !existing.id) {
+        existing.id = createInterpretationId(translation.id, entryId, index);
+    }
+    existing.model = typeof existing.model === 'string' ? existing.model : '';
+    existing.modelName = typeof existing.modelName === 'string' ? existing.modelName : '';
+    existing.text = typeof existing.text === 'string' ? existing.text : '';
+    existing.reasoning = typeof existing.reasoning === 'string' ? existing.reasoning : '';
+    existing.status = isGenerationStatus(existing.status) ? existing.status : 'complete';
+    existing.error = typeof existing.error === 'string' ? existing.error : null;
+    return existing as InterpretationAlternative;
+}
+
+/**
+ * Creates a placeholder interpretation object for a non-object array element.
+ * @param {Translation} translation - Owning translation
+ * @param {string} entryId - Stable entry id
+ * @param {number} index - Interpretation index
+ * @returns {InterpretationAlternative} New placeholder interpretation
+ */
+function createEmptyInterpretation(translation: Translation, entryId: string, index: number): InterpretationAlternative {
+    return {
+        id: createInterpretationId(translation.id, entryId, index),
+        model: '',
+        modelName: '',
+        text: '',
+        reasoning: '',
+        status: 'complete',
+        error: null
+    };
+}
+
+/**
+ * Normalizes the interpretations array for one translation entry in place.
+ * Preserves the existing array and interpretation object references.
  * @param {Translation} translation - Owning translation
  * @param {string} entryId - Stable entry id
  * @param {LegacyTranslationEntry} entry - Entry being normalized
- * @returns {InterpretationAlternative[]} Normalized interpretations
+ * @returns {InterpretationAlternative[]} Normalized interpretations (same array when already present)
  */
 function normalizeInterpretations(translation: Translation, entryId: string, entry: LegacyTranslationEntry): InterpretationAlternative[] {
     const rawInterpretations: unknown = entry.interpretations;
     const hasLegacyInterpretation = typeof entry.interpretation === 'string' && entry.interpretation.trim().length > 0;
     if (Array.isArray(rawInterpretations) && (rawInterpretations.length > 0 || (!hasLegacyInterpretation && !entry.interpretationPending))) {
-        return rawInterpretations.map(function(raw: unknown, index: number): InterpretationAlternative {
-            const source = raw as Partial<InterpretationAlternative>;
-            const status: GenerationStatus = isGenerationStatus(source.status) ? source.status : 'complete';
-            return {
-                id: typeof source.id === 'string' && source.id ? source.id : createInterpretationId(translation.id, entryId, index),
-                model: source.model ?? '',
-                modelName: source.modelName ?? '',
-                text: source.text ?? '',
-                reasoning: source.reasoning ?? '',
-                status: status,
-                error: source.error ?? null,
-                generationId: source.generationId,
-                usage: source.usage,
-                cost: source.cost
-            };
-        });
+        for (let index = 0; index < rawInterpretations.length; index++) {
+            const raw = rawInterpretations[index];
+            if (raw && typeof raw === 'object') {
+                normalizeInterpretationInPlace(translation, entryId, raw, index);
+            } else {
+                rawInterpretations[index] = createEmptyInterpretation(translation, entryId, index);
+            }
+        }
+        return rawInterpretations as InterpretationAlternative[];
     }
 
     const legacyText = entry.interpretation;
@@ -455,7 +495,10 @@ function normalizeEntry(translation: Translation, entry: TranslationEntry, index
     }
     legacyEntry.status = deriveEntryStatus(legacyEntry, translation, index);
     legacyEntry.error = typeof legacyEntry.error === 'string' ? legacyEntry.error : (legacyEntry.status === 'error' ? 'Generation was interrupted.' : null);
-    legacyEntry.interpretations = normalizeInterpretations(translation, legacyEntry.id, legacyEntry);
+    const normalizedInterpretations = normalizeInterpretations(translation, legacyEntry.id, legacyEntry);
+    if (legacyEntry.interpretations !== normalizedInterpretations) {
+        legacyEntry.interpretations = normalizedInterpretations;
+    }
     delete legacyEntry.interpretation;
     delete legacyEntry.interpretationPending;
 }
