@@ -13,11 +13,12 @@ import { readCloudPreference, writeCloudPreference } from './opfs';
 import * as cloudSync from './cloudSync';
 import { showBackgroundUpdateModal } from './backgroundUpdate';
 import { resolveEffectiveModel } from './defaultModels';
+import { partitionSessions, populateActiveSessionSelector, updateSessionArchiveHeader } from './sessionListUi';
 import { STATE } from './state';
 import type { Config } from './types/config';
 import type { VisionModel } from './types/api';
 import type { TranslationTag } from './types/translationTag';
-import type { ReasoningLevel } from './types/session';
+import type { ReasoningLevel, TranslationSession } from './types/session';
 
 /**
  * Application configuration (injected from main.ts)
@@ -767,6 +768,7 @@ export async function saveApprovedModels(): Promise<void> {
     setModels(approvedModels, false);
     translation.setModelNameMap(approvedModels);
     translation.setModelOverrideOptions(approvedModels);
+    translation.setApprovedModels(approvedModels);
 
     const resolution = resolveEffectiveModel({
         sessionModel: await translation.getCurrentSessionModel(),
@@ -1570,7 +1572,7 @@ export function filterModelsByPrice(models: VisionModel[]): VisionModel[] {
 async function renderSessionList(): Promise<void> {
     if (!refs) return;
 
-    const sessions = await storage.listSessions();
+    const sessions = partitionSessions(await storage.listSessions()).active;
     refs.sessionListSelect.innerHTML = '';
 
     for (const session of sessions) {
@@ -1580,13 +1582,16 @@ async function renderSessionList(): Promise<void> {
         refs.sessionListSelect.appendChild(option);
     }
 
-    if (selectedSessionIdInModal && sessions.some(function(s) { return s.id === selectedSessionIdInModal; })) {
+    if (selectedSessionIdInModal && sessions.some(function(s: TranslationSession) { return s.id === selectedSessionIdInModal; })) {
         refs.sessionListSelect.value = selectedSessionIdInModal;
         loadSessionIntoEditor(selectedSessionIdInModal);
     } else if (sessions.length > 0) {
         refs.sessionListSelect.value = sessions[0].id;
         selectedSessionIdInModal = sessions[0].id;
         loadSessionIntoEditor(sessions[0].id);
+    } else {
+        selectedSessionIdInModal = null;
+        clearSessionEditor();
     }
 
     updateDeleteSessionButton();
@@ -1851,13 +1856,17 @@ async function deleteSelectedSession(): Promise<void> {
         return;
     }
 
-    const success = await storage.deleteSession(selectedSessionIdInModal);
+    const deletedId = selectedSessionIdInModal;
+    const success = await storage.deleteSession(deletedId);
     if (!success) {
         ui.displayError('Failed to delete session');
         return;
     }
+    if (translation.getCurrentSessionId() === deletedId) {
+        await translation.setCurrentSession('default');
+    }
 
-    const sessions = await storage.listSessions();
+    const sessions = partitionSessions(await storage.listSessions()).active;
     if (sessions.length > 0) {
         selectedSessionIdInModal = sessions[0].id;
     } else {
@@ -1877,16 +1886,11 @@ async function refreshSessionSelector(): Promise<void> {
     if (!selector) return;
 
     const sessions = await storage.listSessions();
-    selector.innerHTML = '';
-
-    for (const session of sessions) {
-        const option = document.createElement('option');
-        option.value = session.id;
-        option.textContent = session.name;
-        selector.appendChild(option);
-    }
-
     const { getCurrentSessionId } = await import('./translation');
     const currentId = getCurrentSessionId();
-    selector.value = currentId;
+    populateActiveSessionSelector(selector, sessions, currentId);
+    const currentSession = sessions.find(function(session: TranslationSession): boolean {
+        return session.id === currentId;
+    }) ?? null;
+    updateSessionArchiveHeader(currentSession);
 }

@@ -7,7 +7,7 @@ import { streamSendChatMessage } from './openrouter';
 import { listSessionTranslations, loadSession, saveSession } from './storage';
 import { BACKGROUND_UPDATE_SYSTEM_PROMPT, BACKGROUND_MERGE_SYSTEM_PROMPT } from './prompts';
 import { getModelName } from './translation';
-import { formatTimestamp, stripIfNeeded, buildReplyingToBlock } from './core/translation';
+import { formatTimestamp, stripIfNeeded, buildReplyingToBlock, getPrimaryAlternative } from './core/translation';
 import { Modal } from 'bootstrap';
 import type { Config } from './types/config';
 import type { Translation } from './types/translation';
@@ -373,8 +373,7 @@ export function showBackgroundUpdateModal(sessionId: string): void {
 
         let history: string = '<history>\n';
         for (const t of recentItems) {
-            if (!t.entries || t.entries.length === 0) continue;
-            const entry = t.entries[t.activeEntryIndex ?? 0];
+            const entry = getPrimaryAlternative(t);
             if (!entry) continue;
 
             const ts = formatTimestamp(t.timestamp);

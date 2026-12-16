@@ -472,3 +472,8 @@ Build: `npm run build` runs the page build and then
 `vite build --config vite.sw.config.ts` to emit `dist/sw.js` at the app root
 (so the worker has app-wide scope). In dev, `build/serviceWorkerDevPlugin.ts`
 bundles the same config and serves it at `/sw.js`.
+
+Known deferred service-worker work (durable background jobs, worker completion
+communication/recovery) is tracked in [`TODO.md`](TODO.md) and is intentionally
+pinned until after the UI work. See `TODO.md` before changing the service-worker
+protocol or persistence model.

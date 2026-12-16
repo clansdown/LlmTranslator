@@ -27,12 +27,35 @@ import {
 } from './prompts';
 import { renderMarkdown, normalizeForMarkdown } from './markdown';
 import { readLocalFile, writeLocalFile, deleteLocalFile, getDeviceId } from './opfs';
-import type { Translation, TranslationEntry, TranslationWordItem, WordItem, PunctItem, NewlineItem, ReplyReference } from './types/translation';
-import type { StreamingAbortHandle, StreamCallbacks, StreamUsage } from './types/api';
+import type { Translation, TranslationEntry, InterpretationAlternative, QuickQuestionHistoryEntry, TranslationWordItem, WordItem, PunctItem, NewlineItem, ReplyReference } from './types/translation';
+import type { StreamingAbortHandle, StreamCallbacks, StreamUsage, VisionModel } from './types/api';
 import type { Config } from './types/config';
 import type { TranslationTag } from './types/translationTag';
 import type { TranslationSession, ReasoningLevel } from './types/session';
-import { formatTimestamp, formatTimestampWithOffset, extractStructuredResult, stripTranslationTags, parseWordDefinitions, ensureEntries, stripIfNeeded, createMessageReplyReference, createTextReplyReference, getReplyReferenceDisplay, buildReplyingToBlock } from './core/translation';
+import {
+    formatTimestamp,
+    formatTimestampWithOffset,
+    extractStructuredResult,
+    stripTranslationTags,
+    parseWordDefinitions,
+    ensureEntries,
+    stripIfNeeded,
+    createMessageReplyReference,
+    createTextReplyReference,
+    getReplyReferenceDisplay,
+    buildReplyingToBlock,
+    createEntryId,
+    createInterpretationId,
+    createPendingTranslationAlternative,
+    createPendingInterpretationAlternative,
+    getPrimaryAlternative,
+    getAlternativeById,
+    getInterpretationById,
+    getSourceSectionsEntry,
+    syncTopLevelFromPrimary
+} from './core/translation';
+import { populateModelSelect, formatModelOptionLabel } from './modelOptions';
+import { populateActiveSessionSelector, updateSessionArchiveHeader } from './sessionListUi';
 import { getDayStart, groupTimestampsByDay, selectTimestampsInDays } from './historyWindow';
 import { scheduleStreamRender, cancelStreamRender } from './streamRender';
 import { Modal } from 'bootstrap';
@@ -151,9 +174,8 @@ let modelOverride: string | null = null;
 let reasoningOverride: ReasoningLevel | null = null;
 
 /**
- * Captured DOM element references for a translation item.
- * All references are queried once during element creation and reused.
- * Never re-query the DOM for these elements after initial capture.
+ * Captured DOM element references for a message-level item.
+ * References are queried once during element creation and reused.
  */
 interface TranslationDomRefs {
     element: HTMLElement;
@@ -161,43 +183,21 @@ interface TranslationDomRefs {
     targetEl: HTMLElement | null;
     thinkingEl: HTMLElement | null;
     thinkingContentEl: HTMLElement | null;
-    literalEl: HTMLElement | null;
-    explanationEl: HTMLElement | null;
-    nuancesEl: HTMLElement | null;
-    interpretationEl: HTMLElement | null;
-    interpretationMarkdownEl: HTMLElement | null;
-    interpretationRawEl: HTMLElement | null;
-    interpretationThinkingEl: HTMLElement | null;
-    interpretationThinkingContentEl: HTMLElement | null;
-    interpretationFollowupEl: HTMLElement | null;
-    interpretationFollowupHistoryEl: HTMLElement | null;
-    interpretationFollowupThinkingEl: HTMLElement | null;
-    interpretationFollowupThinkingContentEl: HTMLElement | null;
-    interpretationFollowupInputEl: HTMLTextAreaElement | null;
-    interpretationFollowupAskBtn: HTMLButtonElement | null;
     spinnerEl: HTMLElement | null;
     errorEl: HTMLElement | null;
     errorMessageEl: HTMLElement | null;
     promptEl: HTMLElement | null;
-    modelNameEl: HTMLElement | null;
     charCountEl: HTMLElement | null;
     sectionsArea: HTMLElement | null;
     toggleSectionsBtn: HTMLButtonElement | null;
     toggleAnswerBtn: HTMLButtonElement | null;
     retryBtn: HTMLButtonElement | null;
-    regenerateTranslationBtn: HTMLButtonElement | null;
-    regenerateLiteralBtn: HTMLButtonElement | null;
-    regenerateWordsBtn: HTMLButtonElement | null;
-    regenerateInterpretationBtn: HTMLButtonElement | null;
     regenerateAnswerBtn: HTMLButtonElement | null;
     stopGenerationBtn: HTMLButtonElement | null;
     copySourceBtn: HTMLButtonElement | null;
     copyTargetBtn: HTMLButtonElement | null;
     copyAnswerBtn: HTMLButtonElement | null;
     saveAnswerBtn: HTMLButtonElement | null;
-    retranslationTabsEl: HTMLElement | null;
-    wordsTab: HTMLElement | null;
-    wordsContent: HTMLElement | null;
     editArea: HTMLElement | null;
     editSource: HTMLTextAreaElement | null;
     editIntent: HTMLTextAreaElement | null;
@@ -214,20 +214,110 @@ interface TranslationDomRefs {
     replyQuoteEditBtn: HTMLButtonElement | null;
     replyQuoteRemoveBtn: HTMLButtonElement | null;
     replyToBtn: HTMLButtonElement | null;
+    alternativesContainer: HTMLElement | null;
+    addTranslationAlternativeBtn: HTMLButtonElement | null;
+    sectionTabs: Map<SectionTab, HTMLButtonElement>;
+    sectionContentEl: HTMLElement | null;
+    sectionBodies: Map<string, HTMLElement>;
+    deleteBtn: HTMLButtonElement | null;
+    saveContextBtn: HTMLButtonElement | null;
 }
 
 /**
- * Map from Translation objects to their captured DOM references.
- * @type {WeakMap<Translation, TranslationDomRefs>}
+ * Captured DOM references for one translation alternative column.
  */
-const domRefsMap: WeakMap<Translation, TranslationDomRefs> = new WeakMap();
+interface TranslationAlternativeRefs {
+    entryId: string;
+    element: HTMLElement;
+    modelEl: HTMLElement | null;
+    thinkingEl: HTMLElement | null;
+    thinkingContentEl: HTMLElement | null;
+    targetEl: HTMLElement | null;
+    spinnerEl: HTMLElement | null;
+    errorEl: HTMLElement | null;
+    errorMessageEl: HTMLElement | null;
+    stopBtn: HTMLButtonElement | null;
+    copyBtn: HTMLButtonElement | null;
+    quickQuestionBtn: HTMLButtonElement | null;
+    replyBtn: HTMLButtonElement | null;
+    regenerateBtn: HTMLButtonElement | null;
+    removeBtn: HTMLButtonElement | null;
+    retryBtn: HTMLButtonElement | null;
+}
 
 /**
- * Ephemeral streaming state for an in-progress streaming generation.
- * Not persisted — only exists while the stream is active.
+ * Captured DOM references for one translation's interpretation group.
+ */
+interface InterpretationGroupRefs {
+    entryId: string;
+    root: HTMLElement;
+    modelEl: HTMLElement | null;
+    addBtn: HTMLButtonElement | null;
+    container: HTMLElement | null;
+}
+
+/**
+ * Captured DOM references for one interpretation alternative card.
+ */
+interface InterpretationAlternativeRefs {
+    entryId: string;
+    interpretationId: string;
+    root: HTMLElement;
+    modelEl: HTMLElement | null;
+    thinkingEl: HTMLElement | null;
+    thinkingContentEl: HTMLElement | null;
+    markdownEl: HTMLElement | null;
+    rawEl: HTMLElement | null;
+    spinnerEl: HTMLElement | null;
+    errorEl: HTMLElement | null;
+    regenerateBtn: HTMLButtonElement | null;
+    removeBtn: HTMLButtonElement | null;
+    followupEl: HTMLElement | null;
+    historyEl: HTMLElement | null;
+    followupThinkingEl: HTMLElement | null;
+    followupThinkingContentEl: HTMLElement | null;
+    modelSelect: HTMLSelectElement | null;
+    inputEl: HTMLTextAreaElement | null;
+    askBtn: HTMLButtonElement | null;
+}
+
+/**
+ * Selectable section tabs for input/output messages.
+ */
+type SectionTab = 'literal' | 'words' | 'explanation' | 'nuances' | 'interpretation';
+
+/**
+ * Map from Translation objects to their captured message-level DOM references.
+ */
+const domRefsMap: Map<Translation, TranslationDomRefs> = new Map();
+
+/**
+ * Map from translation alternative ids to captured column references.
+ */
+const alternativeRefsMap: Map<string, TranslationAlternativeRefs> = new Map();
+
+/**
+ * Map from translation alternative ids to captured interpretation group refs.
+ */
+const interpretationGroupRefsMap: Map<string, InterpretationGroupRefs> = new Map();
+
+/**
+ * Map from interpretation ids to captured interpretation card refs.
+ */
+const interpretationRefsMap: Map<string, InterpretationAlternativeRefs> = new Map();
+
+/**
+ * Ephemeral selected section tab per translation.
+ */
+const activeSectionByTranslation: Map<string, SectionTab> = new Map();
+
+/**
+ * Ephemeral streaming state for an in-progress translation generation.
  */
 interface StreamingState {
     abort: () => void;
+    entryId: string;
+    sessionId: string;
     accumulatedText: string;
     accumulatedReasoning: string;
     lastRenderedBreakIndex: number;
@@ -238,10 +328,9 @@ interface StreamingState {
 }
 
 /**
- * Map from streaming Translation objects to their ephemeral streaming state.
- * @type {WeakMap<Translation, StreamingState>}
+ * Map from translation alternative ids to their active translation stream state.
  */
-const streamingStateMap: WeakMap<Translation, StreamingState> = new WeakMap();
+const streamingStateMap: Map<string, StreamingState> = new Map();
 
 /**
  * Extracts only the TRANSLATION portion of text for display during streaming.
@@ -274,56 +363,92 @@ function extractTranslationForDisplay(text: string): { displayText: string; isCo
 
 /**
  * Ephemeral streaming state for literal retranslation streaming.
- * Tracks the abort handle and accumulated text for the literal back-translation stream.
- * Literal streaming is simpler than main streaming: no reasoning, no XML tags, plain text only.
  */
 interface LiteralStreamingState {
     abort: () => void;
+    entryId: string;
+    sessionId: string;
     accumulatedText: string;
 }
 
 /**
- * Map from Translation objects to their literal retranslation streaming state.
- * Separate from streamingStateMap because literal streaming runs concurrently
- * as a background task after the main translation completes.
- * @type {WeakMap<Translation, LiteralStreamingState>}
+ * Map from translation alternative ids to literal retranslation stream state.
  */
-const literalStreamingStateMap: WeakMap<Translation, LiteralStreamingState> = new WeakMap();
+const literalStreamingStateMap: Map<string, LiteralStreamingState> = new Map();
 
 /**
- * Map from Translation objects to their interpretation streaming abort handles.
- * Interpretation runs as a background task after the main translation completes,
- * so it needs separate tracking from the main stream.
- * @type {WeakMap<Translation, () => void>}
+ * Non-streaming word job state used to ignore stale async results.
  */
-const interpretationAbortMap: WeakMap<Translation, () => void> = new WeakMap();
+interface WordJobState {
+    entryId: string;
+    sessionId: string;
+}
 
 /**
- * Map from Translation objects to their in-flight interpretation follow-up abort handles.
- * Follow-ups are ephemeral: the handle only exists while an answer is streaming.
- * @type {WeakMap<Translation, () => void>}
+ * Map from translation alternative ids to active word definition jobs.
  */
-const interpretationFollowupAbortMap: WeakMap<Translation, () => void> = new WeakMap();
+const wordJobs: Map<string, WordJobState> = new Map();
 
 /**
  * Ephemeral streaming state for interpretation streaming.
- * Interpretation output is plain markdown (no XML tags), so only the accumulated
- * text and the offset already painted as markdown need tracking.
  */
 interface InterpretationStreamingState {
+    abort: () => void;
+    entryId: string;
+    interpretationId: string;
+    sessionId: string;
     accumulatedText: string;
-    /** Offset of the accumulated text already rendered as markdown. */
     renderedUpTo: number;
-    /** True once the pane has been painted at least once for this stream. */
     hasPainted: boolean;
 }
 
 /**
- * Map from Translation objects to their interpretation streaming state.
- * Used both for incremental rendering and as the stream's render-scheduler key.
- * @type {WeakMap<Translation, InterpretationStreamingState>}
+ * Map from interpretation ids to their active interpretation stream state.
  */
-const interpretationStreamingStateMap: WeakMap<Translation, InterpretationStreamingState> = new WeakMap();
+const interpretationStreamingStateMap: Map<string, InterpretationStreamingState> = new Map();
+
+/**
+ * Ephemeral follow-up thread state for one interpretation alternative.
+ */
+interface FollowupThreadState {
+    previousQA: QuickQuestionHistoryEntry[];
+    selectedModelId: string | null;
+}
+
+/**
+ * Map from interpretation ids to their follow-up thread state.
+ */
+const followupThreads: Map<string, FollowupThreadState> = new Map();
+
+/**
+ * Active interpretation follow-up jobs keyed by interpretation id.
+ */
+interface FollowupStreamingState {
+    abort: () => void;
+    entryId: string;
+    interpretationId: string;
+    sessionId: string;
+}
+
+/**
+ * Map from interpretation ids to active follow-up stream states.
+ */
+const interpretationFollowupJobs: Map<string, FollowupStreamingState> = new Map();
+
+/**
+ * Translation alternative ids whose dependent section work has already been started.
+ */
+const autoSectionsStarted: Set<string> = new Set();
+
+/**
+ * Approved models available for per-question and add-alternative selectors.
+ */
+let approvedModels: VisionModel[] = [];
+
+/**
+ * Reference to the currently open quick-question model selector, if any.
+ */
+let activeQuickQuestionModelSelect: HTMLSelectElement | null = null;
 
 /**
  * Sets the model override dropdown with available models
@@ -344,16 +469,60 @@ export function setModelOverrideOptions(models: Array<{id: string; name: string;
     for (const model of models) {
         const option = document.createElement('option');
         option.value = model.id;
-        if (model.pricing) {
-            const promptCost = (parseFloat(model.pricing.prompt) * 1_000_000).toFixed(2);
-            const completionCost = (parseFloat(model.pricing.completion) * 1_000_000).toFixed(2);
-            const providerPart = model.providerName ? ' by ' + model.providerName : '';
-            option.textContent = `${model.name}${providerPart} ($${promptCost}/$${completionCost})`;
-        } else {
-            option.textContent = model.name;
-        }
+        option.textContent = formatModelOptionLabel(model);
         overrideSelect.appendChild(option);
     }
+}
+
+/**
+ * Stores the approved models and refreshes any open question-model selectors.
+ * @param {VisionModel[]} models - Approved models
+ * @returns {void}
+ */
+export function setApprovedModels(models: VisionModel[]): void {
+    approvedModels = models;
+    refreshQuestionModelSelects();
+}
+
+/**
+ * Populates a per-question model selector with Default LLM plus approved models.
+ * @param {HTMLSelectElement} select - Selector to populate
+ * @param {string | null} selectedModelId - Current override selection, or null for Default LLM
+ * @returns {void}
+ */
+function populateQuestionModelSelect(select: HTMLSelectElement, selectedModelId: string | null): void {
+    populateModelSelect(select, approvedModels, {
+        includeDefault: true,
+        defaultLabel: 'Default LLM',
+        selectedModelId: selectedModelId
+    });
+}
+
+/**
+ * Refreshes currently rendered per-question model selectors, preserving valid choices.
+ * @returns {void}
+ */
+function refreshQuestionModelSelects(): void {
+    if (activeQuickQuestionModelSelect) {
+        const selected = activeQuickQuestionModelSelect.value || null;
+        populateQuestionModelSelect(activeQuickQuestionModelSelect, selected);
+    }
+    interpretationRefsMap.forEach(function(refs: InterpretationAlternativeRefs): void {
+        if (!refs.modelSelect) return;
+        const thread = followupThreads.get(refs.interpretationId);
+        populateQuestionModelSelect(refs.modelSelect, thread?.selectedModelId ?? null);
+    });
+}
+
+/**
+ * Resolves the effective quick-question model, honoring a per-question override.
+ * @param {TranslationSession | null} session - Current session
+ * @param {string | null} overrideModelId - Non-empty per-question model selection, or null
+ * @returns {string | null} Effective model id
+ */
+function resolveQuickQuestionModel(session: TranslationSession | null, overrideModelId: string | null): string | null {
+    if (overrideModelId) return overrideModelId;
+    return getQuickQuestionModelToUse(session);
 }
 
 /**
@@ -546,9 +715,13 @@ export async function setCurrentSession(sessionId: string): Promise<void> {
         if (DEBUG_SESSIONS) {
             console.error(`[setCurrentSession] Session ${sessionId} not found`);
         }
+        if (sessionId !== 'default') {
+            await setCurrentSession('default');
+        }
         return;
     }
 
+    clearRuntimeStateForSessionChange();
     currentSessionId = sessionId;
     cachedDraftQuickQuestion = null;
     cachedTranslationQuickQuestion = null;
@@ -568,7 +741,7 @@ export async function setCurrentSession(sessionId: string): Promise<void> {
         }
     }
 
-    updateSessionSelector(sessionId);
+    await updateSessionSelector(sessionId);
     await loadDrafts(sessionId);
 
     if (DEBUG_SESSIONS) {
@@ -659,12 +832,12 @@ function hasRemainingHistoryDays(): boolean {
  */
 function repairInterruptedTranslations(translations: Translation[]): void {
     for (const t of translations) {
-        const entry = t.entries[t.activeEntryIndex ?? 0];
+        ensureEntries(t);
         let needsSave = false;
-        if (entry) {
-            if (t.status === 'streaming' || t.status === 'pending') {
-                t.status = 'error';
-                t.error = 'Generation was interrupted.';
+        for (const entry of t.entries) {
+            if (entry.status === 'streaming' || entry.status === 'pending') {
+                entry.status = 'error';
+                entry.error = 'Generation was interrupted.';
                 needsSave = true;
             }
             if (entry.literalPending) {
@@ -675,16 +848,19 @@ function repairInterruptedTranslations(translations: Translation[]): void {
                 entry.wordPending = false;
                 needsSave = true;
             }
-            if (entry.interpretationPending) {
-                entry.interpretationPending = false;
-                needsSave = true;
+            for (const interpretation of entry.interpretations) {
+                if (interpretation.status === 'streaming' || interpretation.status === 'pending') {
+                    interpretation.status = 'error';
+                    interpretation.error = 'Generation was interrupted.';
+                    needsSave = true;
+                }
             }
-            if (needsSave) {
-                syncTopLevelFromActive(t);
-                saveSessionTranslation(currentSessionId, t).catch(function(e: unknown) {
-                    console.error('[repairInterruptedTranslations] Failed to save fixed translation:', e);
-                });
-            }
+        }
+        if (needsSave) {
+            syncTopLevelFromPrimary(t);
+            saveSessionTranslation(currentSessionId, t).catch(function(e: unknown) {
+                console.error('[repairInterruptedTranslations] Failed to save fixed translation:', e);
+            });
         }
     }
 }
@@ -743,6 +919,7 @@ export async function createSession(name?: string): Promise<string> {
         id: generateUuid(),
         deviceId: deviceId,
         name: name ?? "New Conversation",
+        archived: false,
         model: config?.defaultModel ?? config?.selectedModel ?? null,
         theirLanguage: 'english',
         myLanguage: config?.defaultMyLanguage ?? 'english',
@@ -810,6 +987,30 @@ export async function renameSession(sessionId: string, newName: string): Promise
     if (DEBUG_SESSIONS) {
         console.log(`[renameSession] Renamed session ${sessionId} to ${newName}`);
     }
+}
+
+/**
+ * Archives or restores a session. The default session can never be archived.
+ * @param {string} sessionId - Session ID to update
+ * @param {boolean} archived - Desired archived state
+ * @returns {Promise<boolean>} True when the flag was saved
+ */
+export async function setSessionArchived(sessionId: string, archived: boolean): Promise<boolean> {
+    if (sessionId === 'default' && archived) {
+        return false;
+    }
+    const session = await loadSession(sessionId);
+    if (!session) {
+        return false;
+    }
+    if (sessionId === 'default') {
+        session.archived = false;
+    } else {
+        session.archived = archived;
+    }
+    await saveSession(session);
+    await updateSessionSelector(currentSessionId);
+    return true;
 }
 
 /**
@@ -885,15 +1086,20 @@ function clearTranslationContainers(): void {
 }
 
 /**
- * Updates the session selector dropdown to show the current session
+ * Updates the session selector dropdown and archived-session header controls.
  * @param {string} sessionId - Current session ID
- * @returns {void}
+ * @returns {Promise<void>}
  */
-function updateSessionSelector(sessionId: string): void {
+async function updateSessionSelector(sessionId: string): Promise<void> {
     const selector = document.getElementById('session-selector') as HTMLSelectElement | null;
+    const sessions = await loadSessionsList();
     if (selector) {
-        selector.value = sessionId;
+        populateActiveSessionSelector(selector, sessions, sessionId);
     }
+    const currentSession = sessions.find(function(session: TranslationSession): boolean {
+        return session.id === sessionId;
+    }) ?? null;
+    updateSessionArchiveHeader(currentSession);
 }
 
 /**
@@ -987,8 +1193,7 @@ async function buildHistorySection(options: HistorySectionOptions): Promise<stri
 
     let history = "<history>\n";
     for (const t of translationsWithinDays) {
-        ensureEntries(t);
-        const entry = t.entries[t.activeEntryIndex ?? 0];
+        const entry = getPrimaryAlternative(t);
         if (!entry) continue;
         const ts = formatTimestamp(t.timestamp);
         if (t.pill === 'input' || t.pill === 'output') {
@@ -1034,54 +1239,6 @@ function getModelShortName(fullName: string): string {
 }
 
 /**
- * Syncs top-level fields from the active entry (for saving with backward compat)
- * @param {Translation} translation - Translation to sync
- * @returns {void}
- */
-function syncTopLevelFromActive(translation: Translation): void {
-    const entry = translation.entries?.[translation.activeEntryIndex ?? 0];
-    if (!entry) return;
-    (translation as any).source = entry.source;
-    (translation as any).intent = entry.intent;
-    (translation as any).model = entry.model;
-    (translation as any).modelName = entry.modelName;
-    (translation as any).prompt = entry.prompt;
-    (translation as any).promptContent = entry.promptContent;
-    (translation as any).translation = entry.translation;
-    (translation as any).explanation = entry.explanation;
-    (translation as any).nuances = entry.nuances;
-    (translation as any).reasoning = entry.reasoning;
-    (translation as any).reasoningDetails = entry.reasoningDetails;
-    (translation as any).literalRetranslation = entry.literalRetranslation;
-    (translation as any).literalPending = entry.literalPending;
-    (translation as any).wordDefinitions = entry.wordDefinitions;
-    (translation as any).wordData = entry.wordData;
-    (translation as any).wordPending = entry.wordPending;
-    (translation as any).interpretation = entry.interpretation;
-    (translation as any).interpretationPending = entry.interpretationPending;
-}
-
-/**
- * Switches the active translation entry and re-renders the UI
- * @param {string} translationId - ID of the translation
- * @param {number} entryIndex - Index of the entry to activate
- * @returns {Promise<void>}
- */
-export async function switchTranslationEntry(translationId: string, entryIndex: number): Promise<void> {
-    const translation = allTranslations.find(function(t) { return t.id === translationId; });
-    if (!translation || !translation.entries || entryIndex < 0 || entryIndex >= translation.entries.length) {
-        return;
-    }
-    translation.activeEntryIndex = entryIndex;
-    syncTopLevelFromActive(translation);
-    const refs = domRefsMap.get(translation);
-    if (refs) {
-        updateTranslationItemContent(translation, refs);
-    }
-    saveSessionTranslation(currentSessionId, translation);
-}
-
-/**
  * Fills the language placeholders in an interpretation-family system prompt.
  * @param {TranslationSession | null} session - Active session, or null if unavailable
  * @param {string} [template] - Prompt template containing [LANGUAGE] and [TARGET_LANGUAGE]
@@ -1108,7 +1265,8 @@ function buildInterpretationSystemPrompt(
  * @returns {Promise<{ sections: string; myLanguageName: string }>} Context blocks and the user's language name
  */
 async function buildInterpretationContext(
-    translation: Translation
+    translation: Translation,
+    entry: TranslationEntry
 ): Promise<{ sections: string; myLanguageName: string }> {
     const background = await getBackground();
     const session = await loadSession(currentSessionId);
@@ -1131,8 +1289,7 @@ async function buildInterpretationContext(
         sections += history + "\n\n";
     }
 
-    const entry = translation.entries?.[translation.activeEntryIndex ?? 0];
-    const translationText = entry?.translation ?? (translation as any).translation ?? '';
+    const translationText = entry.translation;
     sections += `<current_time val="${formatTimestampWithOffset(Date.now())}"/>\n`;
     sections += `(${TIMESTAMP_NOTE})\n\n`;
     const replyBlock = buildReplyingToBlock(
@@ -1156,10 +1313,11 @@ async function buildInterpretationContext(
 /**
  * Builds the user message for interpretation
  * @param {Translation} translation - Translation to interpret
+ * @param {TranslationEntry} entry - Specific translation alternative being interpreted
  * @returns {Promise<string>} Formatted message
  */
-async function buildInterpretationMessage(translation: Translation): Promise<string> {
-    const context = await buildInterpretationContext(translation);
+async function buildInterpretationMessage(translation: Translation, entry: TranslationEntry): Promise<string> {
+    const context = await buildInterpretationContext(translation, entry);
     return context.sections
         + `<instructions>Explain how the listener will understand this message — both text and subtext — given the conversation so far and their linguistic and cultural context. Write your explanation in ${context.myLanguageName}.</instructions>`;
 }
@@ -1168,6 +1326,7 @@ async function buildInterpretationMessage(translation: Translation): Promise<str
  * Builds the user message for a follow-up question about an interpretation.
  * Reuses the interpretation's context, then adds the interpretation itself.
  * @param {Translation} translation - Translation the interpretation was made for
+ * @param {TranslationEntry} entry - Translation alternative the interpretation belongs to
  * @param {string} interpretationText - Interpretation the user is asking about
  * @param {Array<{question: string, answer: string}>} previousQA - Earlier Q&A in this follow-up chain
  * @param {string} questionText - The user's current question
@@ -1175,11 +1334,12 @@ async function buildInterpretationMessage(translation: Translation): Promise<str
  */
 async function buildInterpretationFollowupMessage(
     translation: Translation,
+    entry: TranslationEntry,
     interpretationText: string,
     previousQA: Array<{question: string, answer: string}>,
     questionText: string
 ): Promise<string> {
-    const context = await buildInterpretationContext(translation);
+    const context = await buildInterpretationContext(translation, entry);
 
     let message = context.sections;
     message += `<interpretation>${interpretationText}</interpretation>\n\n`;
@@ -1559,11 +1719,13 @@ export async function translate(mode: 'input' | 'output'): Promise<void> {
 
         const deviceId = await getDeviceId();
 
+        const translationId = generateUuid();
         const translation: Translation = {
-            id: generateUuid(),
+            id: translationId,
             deviceId: deviceId,
             pill: mode,
             entries: [{
+                id: createEntryId(translationId, 0),
                 source: sourceText,
                 intent: intent,
                 model: effectiveModel ?? '',
@@ -1580,8 +1742,9 @@ export async function translate(mode: 'input' | 'output'): Promise<void> {
                 wordDefinitions: undefined,
                 wordData: undefined,
                 wordPending: false,
-                interpretation: undefined,
-                interpretationPending: false
+                status: 'streaming',
+                error: null,
+                interpretations: []
             }],
             activeEntryIndex: 0,
             timestamp: Date.now(),
@@ -1605,6 +1768,7 @@ export async function translate(mode: 'input' | 'output'): Promise<void> {
 
         await handleTranslateStreaming(
             translation,
+            translation.entries[0].id,
             mode,
             systemPrompt,
             effectiveModel,
@@ -1692,12 +1856,14 @@ export async function askQuestion(): Promise<void> {
         console.log(`[askQuestion] Asking question with model: ${effectiveModel}, chars: ${questionText.length}`);
 
         const deviceId = await getDeviceId();
+        const translationId = generateUuid();
         const translation: Translation = {
-            id: generateUuid(),
+            id: translationId,
             deviceId: deviceId,
             pill: 'question',
             includeInContext: false,
             entries: [{
+                id: createEntryId(translationId, 0),
                 source: questionText,
                 intent: '',
                 model: effectiveModel ?? '',
@@ -1714,8 +1880,9 @@ export async function askQuestion(): Promise<void> {
                 wordDefinitions: undefined,
                 wordData: undefined,
                 wordPending: false,
-                interpretation: undefined,
-                interpretationPending: false
+                status: 'streaming',
+                error: null,
+                interpretations: []
             }],
             activeEntryIndex: 0,
             timestamp: Date.now(),
@@ -1862,12 +2029,14 @@ async function addContextNote(text: string, timestamp: number): Promise<void> {
     loadedHistoryDays.add(getDayStart(timestamp));
 
     const deviceId = await getDeviceId();
+    const translationId = generateUuid();
 
     const translation: Translation = {
-        id: generateUuid(),
+        id: translationId,
         deviceId: deviceId,
         pill: 'context',
         entries: [{
+            id: createEntryId(translationId, 0),
             source: text,
             intent: '',
             model: '',
@@ -1884,8 +2053,9 @@ async function addContextNote(text: string, timestamp: number): Promise<void> {
             wordDefinitions: undefined,
             wordData: undefined,
             wordPending: false,
-            interpretation: undefined,
-            interpretationPending: false
+            status: 'complete',
+            error: null,
+            interpretations: []
         }],
         activeEntryIndex: 0,
         timestamp: timestamp,
@@ -2092,8 +2262,7 @@ function saveContextEdit(translationId: string): void {
         return;
     }
 
-    ensureEntries(translation);
-    const entry = translation.entries[translation.activeEntryIndex ?? 0];
+    const entry = getPrimaryAlternative(translation);
     if (!entry) return;
 
     entry.source = newText;
@@ -2151,7 +2320,7 @@ function setupToggleHandler(refs: TranslationDomRefs, translation: Translation):
                 refs.toggleAnswerBtn!.textContent = '▲';
                 translation.answerCollapsed = false;
                 // Show side-toolbar buttons when expanding, if translation is complete with content
-                const entryTranslation2 = translation.entries[translation.activeEntryIndex ?? 0]?.translation ?? '';
+                const entryTranslation2 = getPrimaryAlternative(translation)?.translation ?? '';
                 if (translation.status === 'complete' && /\S/.test(entryTranslation2)) {
                     if (refs.regenerateAnswerBtn) refs.regenerateAnswerBtn.style.display = 'inline-block';
                     if (refs.copyAnswerBtn) refs.copyAnswerBtn.style.display = 'inline-block';
@@ -2404,7 +2573,8 @@ function openReplyPickerForEdit(translation: Translation): void {
             if (latest.status === 'error') {
                 void retryTranslation(latest.id);
             } else {
-                void regenerateTranslationById(latest.id, { preserveTimestamp: true });
+                const primary = getPrimaryAlternative(latest);
+                if (primary) void regenerateTranslationAlternative(latest.id, primary.id);
             }
         }
     });
@@ -2710,9 +2880,782 @@ function showReplyPicker(options: ReplyPickerOptions): void {
 }
 
 /**
- * Renders a single translation item, creating or updating DOM element.
- * Captures all dynamic child element references once during creation and stores them
- * in domRefsMap for efficient subsequent updates.
+ * Gets or creates the ephemeral follow-up thread state for an interpretation.
+ * @param {string} interpretationId - Interpretation alternative id
+ * @returns {FollowupThreadState} Thread state
+ */
+function getOrCreateFollowupThread(interpretationId: string): FollowupThreadState {
+    let thread = followupThreads.get(interpretationId);
+    if (!thread) {
+        thread = { previousQA: [], selectedModelId: null };
+        followupThreads.set(interpretationId, thread);
+    }
+    return thread;
+}
+
+/**
+ * Returns the short display name for a translation/interpretation alternative.
+ * @param {string} model - Model id
+ * @param {string} modelName - Stored model display name
+ * @returns {string} Short label
+ */
+function getAlternativeModelLabel(model: string, modelName: string): string {
+    const fullName = modelName || (model ? getModelName(model) : '');
+    if (!fullName) return 'Model not recorded';
+    return getModelShortName(fullName);
+}
+
+/**
+ * Creates the captured DOM refs for one translation alternative column.
+ * @param {Translation} translation - Owning translation
+ * @param {TranslationEntry} entry - Alternative to render
+ * @returns {TranslationAlternativeRefs} Captured refs
+ */
+function createTranslationAlternativeColumn(translation: Translation, entry: TranslationEntry): TranslationAlternativeRefs {
+    const template = document.getElementById('translation-alternative-template') as HTMLTemplateElement | null;
+    if (!template) {
+        throw new Error('translation-alternative-template missing');
+    }
+    const clone = template.content.cloneNode(true) as DocumentFragment;
+    const root = clone.firstElementChild as HTMLElement;
+    root.dataset.entryId = entry.id;
+    const refs: TranslationAlternativeRefs = {
+        entryId: entry.id,
+        element: root,
+        modelEl: root.querySelector('.translation-alternative-model') as HTMLElement | null,
+        thinkingEl: root.querySelector('.translation-thinking') as HTMLElement | null,
+        thinkingContentEl: root.querySelector('.thinking-content') as HTMLElement | null,
+        targetEl: root.querySelector('.translation-target') as HTMLElement | null,
+        spinnerEl: root.querySelector('.translation-spinner') as HTMLElement | null,
+        errorEl: root.querySelector('.translation-alternative-error') as HTMLElement | null,
+        errorMessageEl: root.querySelector('.alternative-error-message') as HTMLElement | null,
+        stopBtn: root.querySelector('.stop-generation-btn') as HTMLButtonElement | null,
+        copyBtn: root.querySelector('.copy-target-btn') as HTMLButtonElement | null,
+        quickQuestionBtn: root.querySelector('.quick-question-btn') as HTMLButtonElement | null,
+        replyBtn: null,
+        regenerateBtn: root.querySelector('.regenerate-translation-btn') as HTMLButtonElement | null,
+        removeBtn: root.querySelector('.remove-alternative-btn') as HTMLButtonElement | null,
+        retryBtn: root.querySelector('.retry-alternative-btn') as HTMLButtonElement | null
+    };
+    alternativeRefsMap.set(entry.id, refs);
+
+    const translationId = translation.id;
+    const entryId = entry.id;
+    if (refs.stopBtn) {
+        refs.stopBtn.addEventListener('click', function(): void {
+            stopAlternativeGeneration(translationId, entryId);
+        });
+    }
+    if (refs.copyBtn) {
+        refs.copyBtn.addEventListener('click', function(): void {
+            const current = allTranslations.find(function(t) { return t.id === translationId; });
+            const currentEntry = current ? getAlternativeById(current, entryId) : undefined;
+            if (!currentEntry) return;
+            navigator.clipboard.writeText(currentEntry.translation).catch(function(): void {
+                console.log('Failed to copy translation text');
+            });
+        });
+    }
+    if (refs.quickQuestionBtn) {
+        if (translation.pill !== 'output') {
+            refs.quickQuestionBtn.style.display = 'none';
+        } else {
+            refs.quickQuestionBtn.addEventListener('click', function(): void {
+                if (quickQuestionModalOpen) return;
+                const current = allTranslations.find(function(t) { return t.id === translationId; });
+                const currentEntry = current ? getAlternativeById(current, entryId) : undefined;
+                if (!current || !currentEntry) return;
+                showQuickQuestionModal({
+                    kind: 'translation',
+                    sourceText: currentEntry.source,
+                    intentText: currentEntry.intent,
+                    translationText: currentEntry.translation,
+                    systemPrompt: QUICK_QUESTION_TRANSLATION_PROMPT,
+                    placeholderQuestion: 'What are the nuances of this message?',
+                    prefillQuestion: cachedTranslationQuickQuestion ?? undefined,
+                    replyTo: current.replyTo
+                });
+            });
+        }
+    }
+    if (refs.regenerateBtn) {
+        refs.regenerateBtn.addEventListener('click', function(): void {
+            void regenerateTranslationAlternative(translationId, entryId);
+        });
+    }
+    if (refs.removeBtn) {
+        refs.removeBtn.addEventListener('click', function(): void {
+            void removeTranslationAlternative(translationId, entryId);
+        });
+    }
+    if (refs.retryBtn) {
+        refs.retryBtn.addEventListener('click', function(): void {
+            void retryTranslation(translationId, entryId);
+        });
+    }
+    return refs;
+}
+
+/**
+ * Updates one translation alternative column's DOM from its entry state.
+ * @param {Translation} translation - Owning translation
+ * @param {TranslationEntry} entry - Alternative state
+ * @param {TranslationAlternativeRefs} refs - Captured column refs
+ * @returns {void}
+ */
+function updateTranslationAlternativeContent(translation: Translation, entry: TranslationEntry, refs: TranslationAlternativeRefs): void {
+    if (refs.modelEl) {
+        refs.modelEl.textContent = getAlternativeModelLabel(entry.model, entry.modelName);
+    }
+    const isBusy = entry.status === 'pending' || entry.status === 'streaming';
+    if (refs.targetEl) {
+        if (entry.translation) {
+            refs.targetEl.innerHTML = renderMarkdown(normalizeForMarkdown(entry.translation));
+        } else {
+            refs.targetEl.innerHTML = '';
+        }
+    }
+    if (refs.spinnerEl) refs.spinnerEl.style.display = isBusy ? 'block' : 'none';
+    if (refs.stopBtn) refs.stopBtn.style.display = isBusy ? 'inline-block' : 'none';
+    if (refs.regenerateBtn) refs.regenerateBtn.style.display = isBusy ? 'none' : 'inline-block';
+    if (refs.removeBtn) refs.removeBtn.style.display = translation.entries.length > 1 ? 'inline-block' : 'none';
+
+    const isEmptyComplete = entry.status === 'complete' && !/\S/.test(entry.translation);
+    const showError = entry.status === 'error' || isEmptyComplete;
+    if (refs.errorEl) refs.errorEl.style.display = showError ? 'block' : 'none';
+    if (refs.errorMessageEl) {
+        refs.errorMessageEl.textContent = isEmptyComplete
+            ? 'Translation returned empty content. Try again.'
+            : (entry.error ?? 'Translation failed');
+    }
+    if (refs.retryBtn) refs.retryBtn.style.display = entry.status === 'error' ? 'inline-block' : 'none';
+    if (refs.quickQuestionBtn && translation.pill === 'output') {
+        refs.quickQuestionBtn.style.display = entry.status === 'complete' ? '' : 'none';
+    }
+    if (refs.thinkingEl && !streamingStateMap.has(entry.id)) {
+        refs.thinkingEl.style.display = 'none';
+    }
+}
+
+/**
+ * Syncs the translation alternative columns for an input/output item.
+ * @param {Translation} translation - Owning translation
+ * @param {TranslationDomRefs} refs - Message-level refs
+ * @returns {void}
+ */
+function syncTranslationAlternativeColumns(translation: Translation, refs: TranslationDomRefs): void {
+    const container = refs.alternativesContainer;
+    if (!container) return;
+    ensureEntries(translation);
+    const currentIds = new Set(translation.entries.map(function(entry: TranslationEntry): string { return entry.id; }));
+
+    for (const child of Array.from(container.children)) {
+        const element = child as HTMLElement;
+        const id = element.dataset.entryId;
+        if (!id || !currentIds.has(id)) {
+            if (id) disposeAlternativeDomState(id);
+            element.remove();
+        }
+    }
+
+    for (const entry of translation.entries) {
+        let altRefs = alternativeRefsMap.get(entry.id);
+        if (!altRefs) {
+            altRefs = createTranslationAlternativeColumn(translation, entry);
+            container.appendChild(altRefs.element);
+        }
+        updateTranslationAlternativeContent(translation, entry, altRefs);
+    }
+}
+
+/**
+ * Creates the captured DOM refs for an interpretation alternative card.
+ * @param {Translation} translation - Owning translation
+ * @param {TranslationEntry} entry - Translation alternative
+ * @param {InterpretationAlternative} interpretation - Interpretation alternative
+ * @returns {InterpretationAlternativeRefs} Captured refs
+ */
+function createInterpretationAlternativeCard(
+    translation: Translation,
+    entry: TranslationEntry,
+    interpretation: InterpretationAlternative
+): InterpretationAlternativeRefs {
+    const template = document.getElementById('interpretation-alternative-template') as HTMLTemplateElement | null;
+    if (!template) {
+        throw new Error('interpretation-alternative-template missing');
+    }
+    const clone = template.content.cloneNode(true) as DocumentFragment;
+    const root = clone.firstElementChild as HTMLElement;
+    root.dataset.interpretationId = interpretation.id;
+    const refs: InterpretationAlternativeRefs = {
+        entryId: entry.id,
+        interpretationId: interpretation.id,
+        root: root,
+        modelEl: root.querySelector('.interpretation-alternative-model') as HTMLElement | null,
+        thinkingEl: root.querySelector('.translation-thinking') as HTMLElement | null,
+        thinkingContentEl: root.querySelector('.thinking-content') as HTMLElement | null,
+        markdownEl: root.querySelector('.interpretation-markdown') as HTMLElement | null,
+        rawEl: root.querySelector('.interpretation-raw') as HTMLElement | null,
+        spinnerEl: root.querySelector('.interpretation-spinner') as HTMLElement | null,
+        errorEl: root.querySelector('.interpretation-error') as HTMLElement | null,
+        regenerateBtn: root.querySelector('.regenerate-interpretation-btn') as HTMLButtonElement | null,
+        removeBtn: root.querySelector('.remove-interpretation-btn') as HTMLButtonElement | null,
+        followupEl: root.querySelector('.interpretation-followup') as HTMLElement | null,
+        historyEl: root.querySelector('.interpretation-followup-history') as HTMLElement | null,
+        followupThinkingEl: root.querySelector('.interpretation-followup-thinking') as HTMLElement | null,
+        followupThinkingContentEl: root.querySelector('.interpretation-followup-thinking-content') as HTMLElement | null,
+        modelSelect: root.querySelector('.interpretation-followup-model-select') as HTMLSelectElement | null,
+        inputEl: root.querySelector('.interpretation-followup-input') as HTMLTextAreaElement | null,
+        askBtn: root.querySelector('.interpretation-followup-ask-btn') as HTMLButtonElement | null
+    };
+    interpretationRefsMap.set(interpretation.id, refs);
+    const thread = getOrCreateFollowupThread(interpretation.id);
+    if (refs.modelSelect) {
+        populateQuestionModelSelect(refs.modelSelect, thread.selectedModelId);
+        refs.modelSelect.addEventListener('change', function(): void {
+            const currentThread = getOrCreateFollowupThread(interpretation.id);
+            currentThread.selectedModelId = refs.modelSelect?.value || null;
+        });
+    }
+    const translationId = translation.id;
+    const entryId = entry.id;
+    const interpretationId = interpretation.id;
+    if (refs.regenerateBtn) {
+        refs.regenerateBtn.addEventListener('click', function(): void {
+            void regenerateInterpretation(translationId, entryId, interpretationId);
+        });
+    }
+    if (refs.removeBtn) {
+        refs.removeBtn.addEventListener('click', function(): void {
+            void removeInterpretationAlternative(translationId, entryId, interpretationId);
+        });
+    }
+    if (refs.askBtn && refs.inputEl) {
+        refs.askBtn.addEventListener('click', function(): void {
+            const questionText = refs.inputEl?.value.trim() || refs.inputEl?.placeholder || 'Tell me more.';
+            const selectedModelId = refs.modelSelect?.value || null;
+            void askInterpretationFollowup(translationId, entryId, interpretationId, questionText, selectedModelId);
+        });
+    }
+    return refs;
+}
+
+/**
+ * Renders the stored follow-up history for an interpretation card.
+ * @param {InterpretationAlternativeRefs} refs - Card refs
+ * @returns {void}
+ */
+function renderFollowupThread(refs: InterpretationAlternativeRefs): void {
+    if (!refs.historyEl) return;
+    const thread = getOrCreateFollowupThread(refs.interpretationId);
+    refs.historyEl.innerHTML = '';
+    for (const qa of thread.previousQA) {
+        const historyRefs = appendQuickQuestionHistoryItem(refs.historyEl, qa.question, false, qa.modelName || (qa.model ? getModelName(qa.model) : ''));
+        if (historyRefs) {
+            historyRefs.answerEl.innerHTML = renderMarkdown(qa.answer);
+        }
+    }
+    if (refs.modelSelect) {
+        populateQuestionModelSelect(refs.modelSelect, thread.selectedModelId);
+    }
+}
+
+/**
+ * Updates one interpretation card from its interpretation state.
+ * @param {Translation} translation - Owning translation
+ * @param {TranslationEntry} entry - Translation alternative
+ * @param {InterpretationAlternative} interpretation - Interpretation state
+ * @param {InterpretationAlternativeRefs} refs - Captured card refs
+ * @returns {void}
+ */
+function updateInterpretationAlternativeContent(
+    translation: Translation,
+    entry: TranslationEntry,
+    interpretation: InterpretationAlternative,
+    refs: InterpretationAlternativeRefs
+): void {
+    const isBusy = interpretation.status === 'pending' || interpretation.status === 'streaming';
+    if (refs.modelEl) {
+        refs.modelEl.textContent = getAlternativeModelLabel(interpretation.model, interpretation.modelName);
+    }
+    if (refs.spinnerEl) {
+        refs.spinnerEl.style.display = isBusy && !interpretation.text ? 'block' : 'none';
+    }
+    if (refs.regenerateBtn) refs.regenerateBtn.style.display = isBusy ? 'none' : 'inline-block';
+    if (refs.removeBtn) refs.removeBtn.style.display = isBusy ? 'none' : 'inline-block';
+    if (refs.errorEl) {
+        refs.errorEl.style.display = interpretation.status === 'error' ? 'block' : 'none';
+        refs.errorEl.textContent = interpretation.error ?? '';
+    }
+    if (refs.markdownEl) {
+        refs.markdownEl.innerHTML = interpretation.text ? renderMarkdown(interpretation.text) : '';
+    }
+    if (refs.rawEl) {
+        refs.rawEl.textContent = '';
+    }
+
+    const isAvailable = interpretation.status === 'complete' && interpretation.text.trim().length > 0;
+    if (refs.followupEl) {
+        refs.followupEl.style.display = isAvailable ? '' : 'none';
+    }
+    if (isAvailable) {
+        renderFollowupThread(refs);
+        const jobActive = interpretationFollowupJobs.has(interpretation.id);
+        if (refs.modelSelect) refs.modelSelect.disabled = jobActive;
+        if (refs.inputEl) refs.inputEl.disabled = jobActive;
+        if (refs.askBtn) refs.askBtn.disabled = jobActive;
+    }
+    if (refs.thinkingEl && !interpretationStreamingStateMap.has(interpretation.id)) {
+        refs.thinkingEl.style.display = 'none';
+    }
+}
+
+/**
+ * Creates and updates the interpretation group for one translation alternative.
+ * @param {Translation} translation - Owning translation
+ * @param {TranslationEntry} entry - Translation alternative
+ * @param {HTMLElement} container - Section content container
+ * @returns {void}
+ */
+function renderInterpretationGroup(translation: Translation, entry: TranslationEntry, container: HTMLElement): void {
+    const template = document.getElementById('interpretation-group-template') as HTMLTemplateElement | null;
+    if (!template) return;
+    const clone = template.content.cloneNode(true) as DocumentFragment;
+    const root = clone.firstElementChild as HTMLElement;
+    root.dataset.entryId = entry.id;
+    const refs: InterpretationGroupRefs = {
+        entryId: entry.id,
+        root: root,
+        modelEl: root.querySelector('.interpretation-group-model') as HTMLElement | null,
+        addBtn: root.querySelector('.add-interpretation-btn') as HTMLButtonElement | null,
+        container: root.querySelector('.interpretation-alternatives-container') as HTMLElement | null
+    };
+    interpretationGroupRefsMap.set(entry.id, refs);
+    if (refs.modelEl) {
+        refs.modelEl.textContent = 'Translation: ' + getAlternativeModelLabel(entry.model, entry.modelName);
+    }
+    const translationId = translation.id;
+    const entryId = entry.id;
+    if (refs.addBtn) {
+        refs.addBtn.disabled = entry.status !== 'complete' || !entry.translation.trim();
+        refs.addBtn.addEventListener('click', function(): void {
+            void addInterpretationWithPicker(translationId, entryId);
+        });
+    }
+    if (refs.container) {
+        for (const interpretation of entry.interpretations) {
+            const cardRefs = createInterpretationAlternativeCard(translation, entry, interpretation);
+            updateInterpretationAlternativeContent(translation, entry, interpretation, cardRefs);
+            refs.container.appendChild(cardRefs.root);
+        }
+    }
+    container.appendChild(root);
+}
+
+/**
+ * Creates a section column from the column template.
+ * @param {string} label - Column heading
+ * @param {(() => void) | null} regenerateHandler - Optional regenerate action
+ * @returns {{ root: HTMLElement; body: HTMLElement; regenerateBtn: HTMLButtonElement | null }} Column parts
+ */
+function createSectionColumn(label: string, regenerateHandler: (() => void) | null): { root: HTMLElement; body: HTMLElement; regenerateBtn: HTMLButtonElement | null } {
+    const template = document.getElementById('section-column-template') as HTMLTemplateElement | null;
+    if (!template) {
+        throw new Error('section-column-template missing');
+    }
+    const clone = template.content.cloneNode(true) as DocumentFragment;
+    const root = clone.firstElementChild as HTMLElement;
+    const modelEl = root.querySelector('.translation-section-column-model') as HTMLElement | null;
+    const body = root.querySelector('.translation-section-column-body') as HTMLElement;
+    const regenerateBtn = root.querySelector('.section-column-regenerate-btn') as HTMLButtonElement | null;
+    if (modelEl) modelEl.textContent = label;
+    if (regenerateBtn) {
+        if (regenerateHandler) {
+            regenerateBtn.style.display = '';
+            regenerateBtn.addEventListener('click', regenerateHandler);
+        } else {
+            regenerateBtn.style.display = 'none';
+        }
+    }
+    return { root, body, regenerateBtn };
+}
+
+/**
+ * Renders the literal section column body.
+ * @param {HTMLElement} body - Column body
+ * @param {TranslationEntry} entry - Translation alternative
+ * @returns {void}
+ */
+function renderLiteralColumnBody(body: HTMLElement, entry: TranslationEntry): void {
+    const busy = entry.literalPending === true || literalStreamingStateMap.has(entry.id);
+    if (busy) {
+        body.innerHTML = '<div class="spinner-border spinner-border-sm" role="status"></div><span style="margin-left: 0.5rem;">Retranslating...</span>';
+    } else {
+        body.innerHTML = entry.literalRetranslation ? renderMarkdown(entry.literalRetranslation) : '';
+    }
+}
+
+/**
+ * Renders the word section column body.
+ * @param {HTMLElement} body - Column body
+ * @param {TranslationEntry} entry - Translation alternative
+ * @returns {void}
+ */
+function renderWordsColumnBody(body: HTMLElement, entry: TranslationEntry): void {
+    if (entry.wordPending) {
+        body.innerHTML = '<div class="spinner-border spinner-border-sm" role="status"></div><span style="margin-left: 0.5rem;">Loading definitions...</span>';
+        return;
+    }
+    renderWordContent(body, entry);
+}
+
+/**
+ * Renders the active section tab content for an input/output message.
+ * @param {Translation} translation - Owning translation
+ * @param {TranslationDomRefs} refs - Message-level refs
+ * @returns {void}
+ */
+function renderActiveSection(translation: Translation, refs: TranslationDomRefs): void {
+    const content = refs.sectionContentEl;
+    if (!content) return;
+    ensureEntries(translation);
+    let tab: SectionTab = activeSectionByTranslation.get(translation.id) ?? 'literal';
+    if (translation.pill === 'input' && tab === 'interpretation') {
+        tab = 'literal';
+    }
+    activeSectionByTranslation.set(translation.id, tab);
+    refs.sectionTabs.forEach(function(button: HTMLButtonElement, section: SectionTab): void {
+        const selected = section === tab;
+        button.classList.toggle('active', selected);
+        button.setAttribute('aria-selected', selected ? 'true' : 'false');
+    });
+
+    for (const entry of translation.entries) {
+        interpretationGroupRefsMap.delete(entry.id);
+        for (const interpretation of entry.interpretations) {
+            interpretationRefsMap.delete(interpretation.id);
+        }
+    }
+    content.innerHTML = '';
+    refs.sectionBodies.clear();
+
+    if (tab === 'interpretation') {
+        content.classList.remove('translation-section-columns');
+        for (const entry of translation.entries) {
+            renderInterpretationGroup(translation, entry, content);
+        }
+        return;
+    }
+
+    content.classList.add('translation-section-columns');
+    const entries: TranslationEntry[] = translation.pill === 'input' && (tab === 'literal' || tab === 'words')
+        ? [getSourceSectionsEntry(translation)].filter(function(entry: TranslationEntry | null): entry is TranslationEntry { return entry !== null; })
+        : translation.entries;
+    const sharedSource = translation.pill === 'input' && (tab === 'literal' || tab === 'words');
+
+    for (const entry of entries) {
+        const label = sharedSource ? 'Source text' : getAlternativeModelLabel(entry.model, entry.modelName);
+        let regenerateHandler: (() => void) | null = null;
+        const sectionText = tab === 'literal' || tab === 'words'
+            ? (translation.pill === 'input' ? entry.source : entry.translation)
+            : '';
+        const sectionBusy = tab === 'literal'
+            ? (entry.literalPending === true || literalStreamingStateMap.has(entry.id))
+            : entry.wordPending === true;
+        const statusReady = translation.pill === 'input' || entry.status === 'complete';
+        if (tab === 'literal' && currentLiteralModel && statusReady && !sectionBusy && sectionText.trim()) {
+            regenerateHandler = function(): void {
+                void regenerateLiteralSection(translation.id, entry.id);
+            };
+        } else if (tab === 'words' && currentWordDefModel && statusReady && !sectionBusy && sectionText.trim()) {
+            regenerateHandler = function(): void {
+                void regenerateWordDefinitions(translation.id, entry.id);
+            };
+        }
+        const column = createSectionColumn(label, regenerateHandler);
+        refs.sectionBodies.set(entry.id, column.body);
+        if (tab === 'literal') {
+            renderLiteralColumnBody(column.body, entry);
+        } else if (tab === 'words') {
+            renderWordsColumnBody(column.body, entry);
+        } else if (tab === 'explanation') {
+            column.body.innerHTML = entry.explanation ? renderMarkdown(entry.explanation) : '';
+        } else if (tab === 'nuances') {
+            column.body.innerHTML = entry.nuances ? renderMarkdown(entry.nuances) : '';
+        }
+        content.appendChild(column.root);
+    }
+}
+
+/**
+ * Selects the active section tab for a message and re-renders it.
+ * @param {string} translationId - Translation id
+ * @param {SectionTab} tab - Section to show
+ * @returns {void}
+ */
+function setActiveSectionTab(translationId: string, tab: SectionTab): void {
+    const translation = allTranslations.find(function(t) { return t.id === translationId; });
+    if (!translation) return;
+    activeSectionByTranslation.set(translationId, tab);
+    const refs = domRefsMap.get(translation);
+    if (refs) renderActiveSection(translation, refs);
+}
+
+/**
+ * Updates question/context item content using the existing single-entry layout.
+ * @param {Translation} translation - Question or context message
+ * @param {TranslationDomRefs} refs - Captured item refs
+ * @returns {void}
+ */
+function updateSingleEntryItemContent(translation: Translation, refs: TranslationDomRefs): void {
+    const entry = getPrimaryAlternative(translation);
+    const entrySource = entry?.source ?? '';
+    const entryTranslation = entry?.translation ?? '';
+    if (refs.sourceEl) refs.sourceEl.innerHTML = renderMarkdown(normalizeForMarkdown(entrySource));
+    paintReplyQuote(translation, refs);
+    if (refs.replyToBtn) {
+        refs.replyToBtn.style.display = (translation.status === 'complete' || translation.status === 'error') ? '' : 'none';
+    }
+    if (refs.promptEl) refs.promptEl.textContent = entry?.prompt ?? '';
+    if (refs.charCountEl) refs.charCountEl.textContent = `(${entrySource.length}/—)`;
+
+    const isQuestion = translation.pill === 'question';
+    if (translation.status === 'pending' || translation.status === 'streaming') {
+        if (refs.spinnerEl) refs.spinnerEl.style.display = 'block';
+        if (refs.errorEl) refs.errorEl.style.display = 'none';
+        if (refs.targetEl) refs.targetEl.innerHTML = '';
+        if (refs.regenerateAnswerBtn) refs.regenerateAnswerBtn.style.display = 'none';
+        if (refs.copyAnswerBtn) refs.copyAnswerBtn.style.display = 'none';
+        if (refs.saveAnswerBtn) refs.saveAnswerBtn.style.display = 'none';
+        if (refs.stopGenerationBtn) refs.stopGenerationBtn.style.display = 'inline-block';
+        if (refs.retryBtn) refs.retryBtn.style.display = 'none';
+    } else if (translation.status === 'error') {
+        if (refs.spinnerEl) refs.spinnerEl.style.display = 'none';
+        if (refs.targetEl) refs.targetEl.innerHTML = '';
+        if (refs.regenerateAnswerBtn) refs.regenerateAnswerBtn.style.display = isQuestion ? 'inline-block' : 'none';
+        if (refs.copyAnswerBtn) refs.copyAnswerBtn.style.display = isQuestion ? 'inline-block' : 'none';
+        if (refs.saveAnswerBtn) refs.saveAnswerBtn.style.display = isQuestion ? 'inline-block' : 'none';
+        if (refs.stopGenerationBtn) refs.stopGenerationBtn.style.display = 'none';
+        if (refs.retryBtn) refs.retryBtn.style.display = '';
+        if (refs.errorEl) {
+            refs.errorEl.style.display = 'block';
+            if (refs.errorMessageEl) refs.errorMessageEl.textContent = translation.error ?? 'Translation failed';
+        }
+    } else {
+        if (refs.spinnerEl) refs.spinnerEl.style.display = 'none';
+        if (refs.errorEl) refs.errorEl.style.display = 'none';
+        if (refs.stopGenerationBtn) refs.stopGenerationBtn.style.display = 'none';
+        if (refs.retryBtn) refs.retryBtn.style.display = isQuestion ? 'none' : 'none';
+        if (refs.targetEl) {
+            if (isQuestion) {
+                if (!/\S/.test(entryTranslation)) {
+                    refs.targetEl.innerHTML = '';
+                    if (refs.errorEl) {
+                        refs.errorEl.style.display = 'block';
+                        if (refs.errorMessageEl) refs.errorMessageEl.textContent = 'Translation returned empty content. Try again.';
+                    }
+                } else {
+                    refs.targetEl.innerHTML = renderMarkdown(entryTranslation);
+                }
+            }
+        }
+        if (isQuestion && refs.targetEl) {
+            const hasAnswer = /\S/.test(entryTranslation);
+            if (translation.answerCollapsed) {
+                refs.targetEl.classList.add('answer-collapsed');
+            } else {
+                refs.targetEl.classList.remove('answer-collapsed');
+            }
+            if (refs.regenerateAnswerBtn) refs.regenerateAnswerBtn.style.display = hasAnswer && !translation.answerCollapsed ? 'inline-block' : 'none';
+            if (refs.copyAnswerBtn) refs.copyAnswerBtn.style.display = hasAnswer && !translation.answerCollapsed ? 'inline-block' : 'none';
+            if (refs.saveAnswerBtn) refs.saveAnswerBtn.style.display = hasAnswer && !translation.answerCollapsed ? 'inline-block' : 'none';
+            if (refs.toggleAnswerBtn) refs.toggleAnswerBtn.textContent = translation.answerCollapsed ? '▼' : '▲';
+        }
+    }
+}
+
+/**
+ * Updates an input/output message item including all alternatives and sections.
+ * @param {Translation} translation - Translation message
+ * @param {TranslationDomRefs} refs - Captured item refs
+ * @returns {void}
+ */
+function updateMessageItemContent(translation: Translation, refs: TranslationDomRefs): void {
+    ensureEntries(translation);
+    const primary = getPrimaryAlternative(translation);
+    if (!primary) return;
+    if (refs.sourceEl) refs.sourceEl.innerHTML = renderMarkdown(normalizeForMarkdown(primary.source));
+    paintReplyQuote(translation, refs);
+    if (refs.replyToBtn) {
+        refs.replyToBtn.style.display = (translation.status === 'complete' || translation.status === 'error') ? '' : 'none';
+    }
+    if (refs.promptEl) refs.promptEl.textContent = primary.prompt;
+    if (refs.charCountEl) {
+        refs.charCountEl.textContent = `(${primary.source.length}/${primary.translation.length})`;
+    }
+    syncTranslationAlternativeColumns(translation, refs);
+    renderActiveSection(translation, refs);
+    if (refs.sectionsArea && refs.toggleSectionsBtn) {
+        refs.sectionsArea.classList.toggle('translation-sections-collapsed', translation.sectionsCollapsed === true);
+        refs.toggleSectionsBtn.textContent = translation.sectionsCollapsed ? '▼' : '▲';
+    }
+}
+
+/**
+ * Updates a translation item's dynamic fields in the DOM using captured DOM refs.
+ * @param {Translation} translation - Translation object with updated data
+ * @param {TranslationDomRefs} [existingRefs] - Optional captured refs
+ * @returns {void}
+ */
+function updateTranslationItemContent(translation: Translation, existingRefs?: TranslationDomRefs): void {
+    const refs = existingRefs ?? domRefsMap.get(translation);
+    if (!refs) return;
+    refs.element.dataset.pill = translation.pill;
+    ensureEntries(translation);
+    if (translation.pill === 'input' || translation.pill === 'output') {
+        updateMessageItemContent(translation, refs);
+    } else {
+        updateSingleEntryItemContent(translation, refs);
+    }
+}
+
+/**
+ * Looks up the captured DOM refs for a translation and updates the item's DOM.
+ * @param {Translation} translation - Translation object with updated data
+ * @returns {void}
+ */
+function updateTranslationItem(translation: Translation): void {
+    updateTranslationItemContent(translation);
+}
+
+/**
+ * Disposes DOM refs belonging to one translation alternative and its interpretations.
+ * @param {string} entryId - Translation alternative id
+ * @returns {void}
+ */
+function disposeAlternativeDomState(entryId: string): void {
+    const altRefs = alternativeRefsMap.get(entryId);
+    if (altRefs) {
+        alternativeRefsMap.delete(entryId);
+    }
+    const groupRefs = interpretationGroupRefsMap.get(entryId);
+    if (groupRefs) {
+        interpretationGroupRefsMap.delete(entryId);
+    }
+}
+
+/**
+ * Disposes all DOM refs and ephemeral UI state belonging to a translation.
+ * @param {Translation} translation - Translation being removed
+ * @returns {void}
+ */
+function disposeTranslationDomState(translation: Translation): void {
+    domRefsMap.delete(translation);
+    activeSectionByTranslation.delete(translation.id);
+    const entries = translation.entries ?? [];
+    for (const entry of entries) {
+        disposeAlternativeDomState(entry.id);
+        for (const interpretation of entry.interpretations ?? []) {
+            interpretationRefsMap.delete(interpretation.id);
+        }
+    }
+}
+
+/**
+ * Shows a promise-based model picker modal.
+ * @param {{ title: string; description: string; initialModelId: string | null; confirmLabel: string }} options - Picker options
+ * @returns {Promise<string | null>} Selected model id, or null when cancelled
+ */
+function showModelPickerModal(options: { title: string; description: string; initialModelId: string | null; confirmLabel: string }): Promise<string | null> {
+    return new Promise(function(resolve): void {
+        const template = document.getElementById('model-picker-modal-template') as HTMLTemplateElement | null;
+        if (!template) {
+            resolve(null);
+            return;
+        }
+        const clone = template.content.cloneNode(true) as DocumentFragment;
+        const modalEl = clone.firstElementChild as HTMLElement;
+        const titleEl = modalEl.querySelector('.modal-title') as HTMLElement | null;
+        const descEl = modalEl.querySelector('.model-picker-description') as HTMLElement | null;
+        const selectEl = modalEl.querySelector('.model-picker-select') as HTMLSelectElement | null;
+        const confirmBtn = modalEl.querySelector('.model-picker-confirm-btn') as HTMLButtonElement | null;
+        const cancelBtn = modalEl.querySelector('.model-picker-cancel-btn') as HTMLButtonElement | null;
+        const closeBtn = modalEl.querySelector('.model-picker-close-btn') as HTMLButtonElement | null;
+        if (titleEl) titleEl.textContent = options.title;
+        if (descEl) descEl.textContent = options.description;
+        if (selectEl) {
+            populateModelSelect(selectEl, approvedModels, { includeDefault: false, selectedModelId: options.initialModelId });
+        }
+        if (confirmBtn) {
+            confirmBtn.textContent = options.confirmLabel;
+            confirmBtn.disabled = !selectEl || selectEl.options.length === 0;
+        }
+        let resolved = false;
+        function finish(value: string | null): void {
+            if (resolved) return;
+            resolved = true;
+            resolve(value);
+            modal.hide();
+        }
+        const modal = new Modal(modalEl);
+        modalEl.addEventListener('hidden.bs.modal', function(): void {
+            if (!resolved) {
+                resolved = true;
+                resolve(null);
+            }
+            if (modalEl.isConnected) modalEl.remove();
+        });
+        if (confirmBtn && selectEl) {
+            confirmBtn.addEventListener('click', function(): void {
+                finish(selectEl.value || null);
+            });
+        }
+        if (cancelBtn) cancelBtn.addEventListener('click', function(): void { finish(null); });
+        if (closeBtn) closeBtn.addEventListener('click', function(): void { finish(null); });
+        document.body.appendChild(clone);
+        modal.show();
+    });
+}
+
+/**
+ * Opens the model picker and adds a translation alternative when confirmed.
+ * @param {string} translationId - Translation message id
+ * @returns {Promise<void>}
+ */
+async function addTranslationAlternativeWithPicker(translationId: string): Promise<void> {
+    const translation = allTranslations.find(function(t) { return t.id === translationId; });
+    const primary = translation ? getPrimaryAlternative(translation) : null;
+    const model = await showModelPickerModal({
+        title: 'Add translation alternative',
+        description: 'Choose a model for another side-by-side translation.',
+        initialModelId: primary?.model || getTranslationModelToUse(await loadSession(currentSessionId)),
+        confirmLabel: 'Add translation'
+    });
+    if (!model) return;
+    await addTranslationAlternative(translationId, model);
+}
+
+/**
+ * Opens the model picker and adds an interpretation alternative when confirmed.
+ * @param {string} translationId - Translation message id
+ * @param {string} entryId - Translation alternative id
+ * @returns {Promise<void>}
+ */
+async function addInterpretationWithPicker(translationId: string, entryId: string): Promise<void> {
+    const translation = allTranslations.find(function(t) { return t.id === translationId; });
+    const entry = translation ? getAlternativeById(translation, entryId) : undefined;
+    const model = await showModelPickerModal({
+        title: 'Add interpretation alternative',
+        description: 'Choose a model to interpret this translation.',
+        initialModelId: currentInterpretationModel ?? entry?.interpretations[0]?.model ?? null,
+        confirmLabel: 'Add interpretation'
+    });
+    if (!model) return;
+    await addInterpretationAlternative(translationId, entryId, model);
+}
+
+/**
+ * Renders a single translation item, creating or updating its DOM element.
  * @param {HTMLElement} container - Container element
  * @param {Translation} translation - Translation object
  * @param {'top' | 'bottom' | 'chronological'} [insertPosition='top'] - Where a newly created item is inserted
@@ -2721,112 +3664,46 @@ function showReplyPicker(options: ReplyPickerOptions): void {
 function renderTranslationItem(container: HTMLElement, translation: Translation, insertPosition: 'top' | 'bottom' | 'chronological' = 'top'): void {
     const elementId = 'translation-' + translation.id;
     let element = document.getElementById(elementId);
-
-    if (element) {
-        const existingRefs = domRefsMap.get(translation);
-        if (!existingRefs) {
-            element.remove();
-            element = null;
-        }
+    if (element && !domRefsMap.get(translation)) {
+        element.remove();
+        element = null;
     }
 
     if (!element) {
-        const templateId = getItemTemplateId(translation.pill);
-        const template = document.getElementById(templateId) as HTMLTemplateElement | null;
-        if (!template) {
-            return;
-        }
-
+        const template = document.getElementById(getItemTemplateId(translation.pill)) as HTMLTemplateElement | null;
+        if (!template) return;
         const clone = template.content.cloneNode(true) as DocumentFragment;
         element = clone.firstElementChild as HTMLElement;
         element.id = elementId;
         element.dataset.pill = translation.pill;
 
-        // Make pane and tab IDs unique per translation item
-        const literalPane = element.querySelector('#literal-pane');
-        const explanationPane = element.querySelector('#explanation-pane');
-        const nuancesPane = element.querySelector('#nuances-pane');
-        const wordsPane = element.querySelector('#words-pane');
-        const interpretationPane = element.querySelector('#interpretation-pane');
-        const literalTab = element.querySelector('#literal-tab');
-        const explanationTab = element.querySelector('#explanation-tab');
-        const nuancesTab = element.querySelector('#nuances-tab');
-        const wordsTab = element.querySelector('#words-tab');
-        const interpretationTab = element.querySelector('#interpretation-tab');
-
-        if (literalPane) literalPane.id = 'literal-pane-' + translation.id;
-        if (explanationPane) explanationPane.id = 'explanation-pane-' + translation.id;
-        if (nuancesPane) nuancesPane.id = 'nuances-pane-' + translation.id;
-        if (wordsPane) wordsPane.id = 'words-pane-' + translation.id;
-        if (interpretationPane) interpretationPane.id = 'interpretation-pane-' + translation.id;
-        if (literalTab) {
-            literalTab.id = 'literal-tab-' + translation.id;
-            literalTab.setAttribute('data-bs-target', '#literal-pane-' + translation.id);
-        }
-        if (explanationTab) {
-            explanationTab.id = 'explanation-tab-' + translation.id;
-            explanationTab.setAttribute('data-bs-target', '#explanation-pane-' + translation.id);
-        }
-        if (nuancesTab) {
-            nuancesTab.id = 'nuances-tab-' + translation.id;
-            nuancesTab.setAttribute('data-bs-target', '#nuances-pane-' + translation.id);
-        }
-        if (wordsTab) {
-            wordsTab.id = 'words-tab-' + translation.id;
-            wordsTab.setAttribute('data-bs-target', '#words-pane-' + translation.id);
-            wordsTab.setAttribute('aria-controls', 'words-pane-' + translation.id);
-        }
-        if (interpretationTab) {
-            interpretationTab.id = 'interpretation-tab-' + translation.id;
-            interpretationTab.setAttribute('data-bs-target', '#interpretation-pane-' + translation.id);
-            interpretationTab.setAttribute('aria-controls', 'interpretation-pane-' + translation.id);
-        }
-
-        // Capture all dynamic child element references once
-        /** @type {TranslationDomRefs} */
+        const sectionTabs = new Map<SectionTab, HTMLButtonElement>();
+        element.querySelectorAll('.translation-section-tab').forEach(function(node: Element): void {
+            const button = node as HTMLButtonElement;
+            const section = button.dataset.section as SectionTab | undefined;
+            if (section) sectionTabs.set(section, button);
+        });
         const refs: TranslationDomRefs = {
             element: element,
             sourceEl: element.querySelector('.translation-source') as HTMLElement | null,
             targetEl: element.querySelector('.translation-target') as HTMLElement | null,
             thinkingEl: element.querySelector('.translation-thinking') as HTMLElement | null,
             thinkingContentEl: element.querySelector('.thinking-content') as HTMLElement | null,
-            literalEl: element.querySelector('.translation-literal-content') as HTMLElement | null,
-            explanationEl: element.querySelector('.translation-explanation') as HTMLElement | null,
-            nuancesEl: element.querySelector('.translation-nuances') as HTMLElement | null,
-            interpretationEl: element.querySelector('.translation-interpretation') as HTMLElement | null,
-            interpretationMarkdownEl: element.querySelector('.interpretation-markdown') as HTMLElement | null,
-            interpretationRawEl: element.querySelector('.interpretation-raw') as HTMLElement | null,
-            interpretationThinkingEl: interpretationPane?.querySelector('.translation-thinking') as HTMLElement | null,
-            interpretationThinkingContentEl: interpretationPane?.querySelector('.thinking-content') as HTMLElement | null,
-            interpretationFollowupEl: element.querySelector('.interpretation-followup') as HTMLElement | null,
-            interpretationFollowupHistoryEl: element.querySelector('.interpretation-followup-history') as HTMLElement | null,
-            interpretationFollowupThinkingEl: element.querySelector('.interpretation-followup-thinking') as HTMLElement | null,
-            interpretationFollowupThinkingContentEl: element.querySelector('.interpretation-followup-thinking-content') as HTMLElement | null,
-            interpretationFollowupInputEl: element.querySelector('.interpretation-followup-input') as HTMLTextAreaElement | null,
-            interpretationFollowupAskBtn: element.querySelector('.interpretation-followup-ask-btn') as HTMLButtonElement | null,
             spinnerEl: element.querySelector('.translation-spinner') as HTMLElement | null,
             errorEl: element.querySelector('.translation-error') as HTMLElement | null,
             errorMessageEl: element.querySelector('.error-message') as HTMLElement | null,
             promptEl: element.querySelector('.translation-prompt') as HTMLElement | null,
-            modelNameEl: element.querySelector('.translation-model-name') as HTMLElement | null,
             charCountEl: element.querySelector('.translation-char-count') as HTMLElement | null,
             sectionsArea: element.querySelector('.translation-sections-area') as HTMLElement | null,
             toggleSectionsBtn: element.querySelector('.toggle-sections-btn') as HTMLButtonElement | null,
             toggleAnswerBtn: element.querySelector('.toggle-answer-btn') as HTMLButtonElement | null,
             retryBtn: element.querySelector('.retry-btn') as HTMLButtonElement | null,
-            regenerateTranslationBtn: element.querySelector('.regenerate-translation-btn') as HTMLButtonElement | null,
-            regenerateLiteralBtn: element.querySelector('.regenerate-literal-btn') as HTMLButtonElement | null,
-            regenerateWordsBtn: element.querySelector('.regenerate-words-btn') as HTMLButtonElement | null,
-            regenerateInterpretationBtn: element.querySelector('.regenerate-interpretation-btn') as HTMLButtonElement | null,
             regenerateAnswerBtn: element.querySelector('.regenerate-answer-btn') as HTMLButtonElement | null,
             stopGenerationBtn: element.querySelector('.stop-generation-btn') as HTMLButtonElement | null,
             copySourceBtn: element.querySelector('.copy-source-btn') as HTMLButtonElement | null,
             copyTargetBtn: element.querySelector('.copy-target-btn') as HTMLButtonElement | null,
             copyAnswerBtn: element.querySelector('.copy-answer-btn') as HTMLButtonElement | null,
             saveAnswerBtn: element.querySelector('.save-answer-btn') as HTMLButtonElement | null,
-            retranslationTabsEl: element.querySelector('.retranslation-tabs') as HTMLElement | null,
-            wordsTab: element.querySelector('#words-tab-' + translation.id) as HTMLElement | null,
-            wordsContent: element.querySelector('.translation-words-content') as HTMLElement | null,
             editArea: element.querySelector('.translation-edit-area') as HTMLElement | null,
             editSource: element.querySelector('.translation-edit-source') as HTMLTextAreaElement | null,
             editIntent: element.querySelector('.translation-edit-intent') as HTMLTextAreaElement | null,
@@ -2842,281 +3719,17 @@ function renderTranslationItem(container: HTMLElement, translation: Translation,
             replyQuoteSecondaryEl: element.querySelector('.translation-reply-secondary') as HTMLElement | null,
             replyQuoteEditBtn: element.querySelector('.translation-reply-edit-btn') as HTMLButtonElement | null,
             replyQuoteRemoveBtn: element.querySelector('.translation-reply-remove-btn') as HTMLButtonElement | null,
-            replyToBtn: element.querySelector('.reply-to-btn') as HTMLButtonElement | null
+            replyToBtn: element.querySelector('.reply-to-btn') as HTMLButtonElement | null,
+            alternativesContainer: element.querySelector('.translation-alternatives-container') as HTMLElement | null,
+            addTranslationAlternativeBtn: element.querySelector('.add-translation-alternative-btn') as HTMLButtonElement | null,
+            sectionTabs: sectionTabs,
+            sectionContentEl: element.querySelector('.translation-section-content') as HTMLElement | null,
+            sectionBodies: new Map<string, HTMLElement>(),
+            deleteBtn: element.querySelector('.delete-translation-btn') as HTMLButtonElement | null,
+            saveContextBtn: element.querySelector('.save-context-btn') as HTMLButtonElement | null
         };
         domRefsMap.set(translation, refs);
-
-        // Wire retry button
-        if (refs.retryBtn) {
-            const translationId = translation.id;
-            refs.retryBtn.addEventListener('click', function() {
-                retryTranslation(translationId);
-            });
-        }
-
-        // Wire delete button
-        const deleteBtn = element.querySelector('.delete-translation-btn') as HTMLButtonElement | null;
-        if (deleteBtn) {
-            const translationId = translation.id;
-            deleteBtn.addEventListener('click', function() {
-                deleteTranslation(translationId);
-            });
-        }
-
-        // Wire save button for context note edits
-        const saveContextBtn = element.querySelector('.save-context-btn') as HTMLButtonElement | null;
-        if (saveContextBtn) {
-            const translationId = translation.id;
-            saveContextBtn.addEventListener('click', function() {
-                saveContextEdit(translationId);
-            });
-        }
-
-        // Wire copy source button
-        if (refs.copySourceBtn) {
-            const translationId = translation.id;
-            refs.copySourceBtn.addEventListener('click', function() {
-                const t = allTranslations.find(function(x) { return x.id === translationId; });
-                if (!t) return;
-                ensureEntries(t);
-                const src = t.entries?.[t.activeEntryIndex ?? 0]?.source ?? (t as any).source ?? '';
-                navigator.clipboard.writeText(src).catch(function() {
-                    console.log('Failed to copy source text');
-                });
-            });
-        }
-
-        // Wire copy target button
-        if (refs.copyTargetBtn) {
-            const translationId = translation.id;
-            refs.copyTargetBtn.addEventListener('click', function() {
-                const t = allTranslations.find(function(x) { return x.id === translationId; });
-                if (!t) return;
-                ensureEntries(t);
-                const txt = t.entries?.[t.activeEntryIndex ?? 0]?.translation ?? (t as any).translation ?? '';
-                navigator.clipboard.writeText(txt).catch(function() {
-                    console.log('Failed to copy translation text');
-                });
-            });
-        }
-
-        // Wire copy answer button
-        if (refs.copyAnswerBtn) {
-            const translationId = translation.id;
-            refs.copyAnswerBtn.addEventListener('click', function() {
-                const t = allTranslations.find(function(x) { return x.id === translationId; });
-                if (!t) return;
-                ensureEntries(t);
-                const txt = t.entries?.[t.activeEntryIndex ?? 0]?.translation ?? (t as any).translation ?? '';
-                navigator.clipboard.writeText(txt).catch(function() {
-                    console.log('Failed to copy answer text');
-                });
-            });
-        }
-
-        // Wire save answer button
-        if (refs.saveAnswerBtn) {
-            const translationId = translation.id;
-            refs.saveAnswerBtn.addEventListener('click', function() {
-                const t = allTranslations.find(function(x) { return x.id === translationId; });
-                if (!t) return;
-                ensureEntries(t);
-                const txt = t.entries?.[t.activeEntryIndex ?? 0]?.translation ?? (t as any).translation ?? '';
-                if (!txt) return;
-                const blob = new Blob([txt], { type: 'text/markdown' });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = 'answer.md';
-                a.click();
-                URL.revokeObjectURL(url);
-            });
-        }
-
-        // Wire retranslate button
-        if (refs.retranslateBtn) {
-            refs.retranslateBtn.addEventListener('click', function() {
-                const newSource = refs.editSource?.value.trim() ?? '';
-                if (!newSource) {
-                    ui.displayError("Source text cannot be empty");
-                    return;
-                }
-                if (refs.editArea) refs.editArea.style.display = 'none';
-                if (translation.pill === 'question') {
-                    ensureEntries(translation);
-                    const entry = translation.entries[translation.activeEntryIndex ?? 0];
-                    if (entry) entry.source = newSource;
-                    retryTranslation(translation.id);
-                } else {
-                    const newIntent = refs.editIntent?.value.trim() ?? '';
-                    retranslateFromEdit(translation.id, newSource, newIntent);
-                }
-            });
-        }
-
-        // Wire add-context button in the edit area: seeds the note just before this message
-        if (refs.addContextBtn) {
-            const seedTimestamp = translation.timestamp - 1000;
-            refs.addContextBtn.addEventListener('click', function() {
-                if (refs.editArea) refs.editArea.style.display = 'none';
-                void showContextNoteModal(seedTimestamp);
-            });
-        }
-
-        // Wire edit toggle button
-        if (refs.editToggleBtn && refs.editArea) {
-            refs.editToggleBtn.addEventListener('click', function() {
-                ensureEntries(translation);
-                const activeEntry = translation.entries[translation.activeEntryIndex ?? 0];
-                if (refs.editSource) refs.editSource.value = activeEntry?.source ?? (translation as any).source ?? '';
-                if (refs.editIntent) refs.editIntent.value = activeEntry?.intent ?? (translation as any).intent ?? '';
-                if (refs.editArea!.style.display === 'none') {
-                    refs.editArea!.style.display = 'block';
-                } else {
-                    refs.editArea!.style.display = 'none';
-                }
-            });
-        }
-
-        // Wire quick question button on input items
-        if (refs.quickQuestionBtn && translation.pill === 'input') {
-            const translationId = translation.id;
-            refs.quickQuestionBtn.addEventListener('click', function() {
-                if (quickQuestionModalOpen) return;
-                const t = allTranslations.find(function(x) { return x.id === translationId; });
-                if (!t) return;
-                ensureEntries(t);
-                const entry = t.entries[t.activeEntryIndex ?? 0];
-                const sourceText = entry?.source ?? (t as any).source ?? '';
-                showQuickQuestionModal({
-                    kind: 'sourceMessage',
-                    sourceText: sourceText,
-                    systemPrompt: QUICK_QUESTION_MESSAGE_PROMPT,
-                    placeholderQuestion: 'What are the nuances of this message?',
-                    replyTo: t.replyTo
-                });
-            });
-        }
-
-        // Wire quick question button on output (translation) items
-        if (refs.quickQuestionBtn && translation.pill === 'output') {
-            const translationId = translation.id;
-            refs.quickQuestionBtn.addEventListener('click', function() {
-                if (quickQuestionModalOpen) return;
-                const t = allTranslations.find(function(x) { return x.id === translationId; });
-                if (!t) return;
-                ensureEntries(t);
-                const entry = t.entries[t.activeEntryIndex ?? 0];
-                const sourceText = entry?.source ?? (t as any).source ?? '';
-                const targetText = entry?.translation ?? (t as any).translation ?? '';
-                showQuickQuestionModal({
-                    kind: 'translation',
-                    sourceText: sourceText,
-                    intentText: entry.intent ?? '',
-                    translationText: targetText,
-                    systemPrompt: QUICK_QUESTION_TRANSLATION_PROMPT,
-                    placeholderQuestion: 'What are the nuances of this message?',
-                    prefillQuestion: cachedTranslationQuickQuestion ?? undefined,
-                    replyTo: t.replyTo
-                });
-            });
-        }
-
-        // Wire quick question button on context notes
-        if (refs.quickQuestionBtn && translation.pill === 'context') {
-            const translationId = translation.id;
-            refs.quickQuestionBtn.addEventListener('click', function() {
-                if (quickQuestionModalOpen) return;
-                const t = allTranslations.find(function(x) { return x.id === translationId; });
-                if (!t) return;
-                ensureEntries(t);
-                const entry = t.entries[t.activeEntryIndex ?? 0];
-                const noteText = entry?.source ?? (t as any).source ?? '';
-                showQuickQuestionModal({
-                    kind: 'contextNote',
-                    sourceText: noteText,
-                    systemPrompt: QUICK_QUESTION_NOTE_PROMPT,
-                    placeholderQuestion: 'What implications does this have?'
-                });
-            });
-        }
-
-        // Wire the inline interpretation follow-up
-        const followupInput = refs.interpretationFollowupInputEl;
-        const followupAskBtn = refs.interpretationFollowupAskBtn;
-        if (followupAskBtn && followupInput) {
-            const followupChain: Array<{question: string; answer: string}> = [];
-            followupAskBtn.addEventListener('click', function() {
-                const questionText = followupInput.value.trim() || followupInput.placeholder || 'Tell me more.';
-                void askInterpretationFollowup(translation, questionText, followupChain);
-            });
-        }
-
-        // Wire regenerate translation button
-        if (refs.regenerateTranslationBtn) {
-            const translationId = translation.id;
-            refs.regenerateTranslationBtn.addEventListener('click', function() {
-                regenerateTranslationById(translationId);
-            });
-        }
-
-        // Wire regenerate literal button
-        if (refs.regenerateLiteralBtn) {
-            const translationId = translation.id;
-            refs.regenerateLiteralBtn.addEventListener('click', function() {
-                regenerateLiteralSection(translationId);
-            });
-        }
-
-        // Wire regenerate words button
-        if (refs.regenerateWordsBtn) {
-            const translationId = translation.id;
-            refs.regenerateWordsBtn.addEventListener('click', function() {
-                regenerateWordDefinitions(translationId);
-            });
-        }
-
-        // Wire regenerate interpretation button
-        if (refs.regenerateInterpretationBtn) {
-            const translationId = translation.id;
-            refs.regenerateInterpretationBtn.addEventListener('click', function() {
-                regenerateInterpretation(translationId);
-            });
-        }
-
-        // Wire regenerate answer button
-        if (refs.regenerateAnswerBtn) {
-            const translationId = translation.id;
-            refs.regenerateAnswerBtn.addEventListener('click', function() {
-                retryTranslation(translationId);
-            });
-        }
-
-        // Wire stop generation button
-        if (refs.stopGenerationBtn) {
-            const translationId = translation.id;
-            refs.stopGenerationBtn.addEventListener('click', function() {
-                stopGeneration(translationId);
-            });
-        }
-
-        setupToggleHandler(refs, translation);
-
-        // Wire include-in-context toggle for questions
-        if (translation.pill === 'question' && refs.includeInContextToggle) {
-            refs.includeInContextToggle.checked = translation.includeInContext === true;
-            refs.includeInContextToggle.addEventListener('change', function() {
-                translation.includeInContext = refs.includeInContextToggle!.checked;
-                saveSessionTranslation(currentSessionId, translation);
-            });
-        }
-
-        wireReplyControls(translation, refs);
-
-        // Initially hide retranslation tabs
-        if (refs.retranslationTabsEl) {
-            refs.retranslationTabsEl.style.display = 'none';
-        }
+        wireTranslationItemControls(translation, refs);
 
         if (insertPosition === 'bottom') {
             container.appendChild(element);
@@ -3127,327 +3740,173 @@ function renderTranslationItem(container: HTMLElement, translation: Translation,
         }
     }
 
-    const refs = domRefsMap.get(translation);
-    if (!refs) return;
+    updateTranslationItemContent(translation);
+}
 
-    // Wire words tab click handler (runs once when element is first added to DOM)
-    if (refs.wordsTab && refs.wordsContent && !element.dataset.wordsHandler) {
-        refs.wordsTab.addEventListener('click', function() {
-            ensureEntries(translation);
-            console.log('[WordsTab] Clicked, wordData:', translation.entries?.[translation.activeEntryIndex ?? 0]?.wordData?.length, 'wordPending:', translation.entries?.[translation.activeEntryIndex ?? 0]?.wordPending);
-            renderWordContent(refs.wordsContent!, translation);
+/**
+ * Wires message-level controls for a newly created translation item.
+ * @param {Translation} translation - Owning translation
+ * @param {TranslationDomRefs} refs - Captured message-level refs
+ * @returns {void}
+ */
+function wireTranslationItemControls(translation: Translation, refs: TranslationDomRefs): void {
+    const translationId = translation.id;
+
+    if (refs.retryBtn) {
+        refs.retryBtn.addEventListener('click', function(): void { void retryTranslation(translationId); });
+    }
+    if (refs.deleteBtn) {
+        refs.deleteBtn.addEventListener('click', function(): void { void deleteTranslation(translationId); });
+    }
+    if (refs.saveContextBtn) {
+        refs.saveContextBtn.addEventListener('click', function(): void { saveContextEdit(translationId); });
+    }
+    if (refs.copySourceBtn) {
+        refs.copySourceBtn.addEventListener('click', function(): void {
+            const t = allTranslations.find(function(x) { return x.id === translationId; });
+            if (!t) return;
+            const source = getPrimaryAlternative(t)?.source ?? '';
+            navigator.clipboard.writeText(source).catch(function(): void { console.log('Failed to copy source text'); });
         });
-        element.dataset.wordsHandler = 'true';
     }
-
-    updateTranslationItemContent(translation, refs);
+    if (refs.copyTargetBtn) {
+        refs.copyTargetBtn.addEventListener('click', function(): void {
+            const t = allTranslations.find(function(x) { return x.id === translationId; });
+            if (!t) return;
+            const text = getPrimaryAlternative(t)?.translation ?? '';
+            navigator.clipboard.writeText(text).catch(function(): void { console.log('Failed to copy translation text'); });
+        });
+    }
+    if (refs.copyAnswerBtn) {
+        refs.copyAnswerBtn.addEventListener('click', function(): void {
+            const t = allTranslations.find(function(x) { return x.id === translationId; });
+            if (!t) return;
+            const text = getPrimaryAlternative(t)?.translation ?? '';
+            navigator.clipboard.writeText(text).catch(function(): void { console.log('Failed to copy answer text'); });
+        });
+    }
+    if (refs.saveAnswerBtn) {
+        refs.saveAnswerBtn.addEventListener('click', function(): void {
+            const t = allTranslations.find(function(x) { return x.id === translationId; });
+            if (!t) return;
+            const text = getPrimaryAlternative(t)?.translation ?? '';
+            if (!text) return;
+            const blob = new Blob([text], { type: 'text/markdown' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'answer.md';
+            a.click();
+            URL.revokeObjectURL(url);
+        });
+    }
+    if (refs.retranslateBtn) {
+        refs.retranslateBtn.addEventListener('click', function(): void {
+            const newSource = refs.editSource?.value.trim() ?? '';
+            if (!newSource) {
+                ui.displayError('Source text cannot be empty');
+                return;
+            }
+            if (refs.editArea) refs.editArea.style.display = 'none';
+            if (translation.pill === 'question') {
+                const entry = getPrimaryAlternative(translation);
+                if (entry) entry.source = newSource;
+                void retryTranslation(translation.id);
+            } else {
+                const newIntent = refs.editIntent?.value.trim() ?? '';
+                void retranslateFromEdit(translation.id, newSource, newIntent);
+            }
+        });
+    }
+    if (refs.addContextBtn) {
+        const seedTimestamp = translation.timestamp - 1000;
+        refs.addContextBtn.addEventListener('click', function(): void {
+            if (refs.editArea) refs.editArea.style.display = 'none';
+            void showContextNoteModal(seedTimestamp);
+        });
+    }
+    if (refs.editToggleBtn && refs.editArea) {
+        refs.editToggleBtn.addEventListener('click', function(): void {
+            const entry = getPrimaryAlternative(translation);
+            if (refs.editSource) refs.editSource.value = entry?.source ?? '';
+            if (refs.editIntent) refs.editIntent.value = entry?.intent ?? '';
+            refs.editArea!.style.display = refs.editArea!.style.display === 'none' ? 'block' : 'none';
+        });
+    }
+    if (refs.quickQuestionBtn && translation.pill === 'context') {
+        refs.quickQuestionBtn.addEventListener('click', function(): void {
+            if (quickQuestionModalOpen) return;
+            const entry = getPrimaryAlternative(translation);
+            showQuickQuestionModal({
+                kind: 'contextNote',
+                sourceText: entry?.source ?? '',
+                systemPrompt: QUICK_QUESTION_NOTE_PROMPT,
+                placeholderQuestion: 'What implications does this have?'
+            });
+        });
+    }
+    if (refs.quickQuestionBtn && translation.pill === 'input') {
+        refs.quickQuestionBtn.addEventListener('click', function(): void {
+            if (quickQuestionModalOpen) return;
+            const entry = getPrimaryAlternative(translation);
+            showQuickQuestionModal({
+                kind: 'sourceMessage',
+                sourceText: entry?.source ?? '',
+                systemPrompt: QUICK_QUESTION_MESSAGE_PROMPT,
+                placeholderQuestion: 'What are the nuances of this message?',
+                replyTo: translation.replyTo
+            });
+        });
+    }
+    if (refs.regenerateAnswerBtn) {
+        refs.regenerateAnswerBtn.addEventListener('click', function(): void { void retryTranslation(translationId); });
+    }
+    if (refs.stopGenerationBtn) {
+        refs.stopGenerationBtn.addEventListener('click', function(): void { stopGeneration(translationId); });
+    }
+    if (refs.addTranslationAlternativeBtn && (translation.pill === 'input' || translation.pill === 'output')) {
+        refs.addTranslationAlternativeBtn.addEventListener('click', function(): void {
+            void addTranslationAlternativeWithPicker(translationId);
+        });
+    }
+    refs.sectionTabs.forEach(function(button: HTMLButtonElement, section: SectionTab): void {
+        button.addEventListener('click', function(): void {
+            setActiveSectionTab(translationId, section);
+        });
+    });
+    setupToggleHandler(refs, translation);
+    if (translation.pill === 'question' && refs.includeInContextToggle) {
+        refs.includeInContextToggle.checked = translation.includeInContext === true;
+        refs.includeInContextToggle.addEventListener('change', function(): void {
+            translation.includeInContext = refs.includeInContextToggle!.checked;
+            void saveSessionTranslation(currentSessionId, translation);
+        });
+    }
+    wireReplyControls(translation, refs);
 }
 
 /**
- * Looks up the captured DOM refs for a translation and updates the item's DOM.
- * This is the public wrapper that auto-resolves refs from the domRefsMap.
- * @param {Translation} translation - Translation object with updated data
- * @returns {void}
- */
-function updateTranslationItem(translation: Translation): void {
-    const refs = domRefsMap.get(translation);
-    if (refs) {
-        updateTranslationItemContent(translation, refs);
-    }
-}
-
-/**
- * Updates an existing translation item's dynamic fields in the DOM using captured DOM refs.
- * Does NOT create elements - use renderTranslationItem for that.
- * For streaming state, use setupStreamingDisplay/computeStreamingDisplay/paintStreamingContent/teardownStreamingDisplay instead.
- * @param {Translation} translation - Translation object with updated data
- * @param {TranslationDomRefs} refs - Captured DOM references for this translation item
- * @returns {void}
- */
-function updateTranslationItemContent(translation: Translation, refs: TranslationDomRefs): void {
-    refs.element.dataset.pill = translation.pill;
-
-    ensureEntries(translation);
-    const entry = translation.entries[translation.activeEntryIndex ?? 0];
-
-    const entrySource = entry?.source ?? (translation as any).source ?? '';
-    const entryTranslation = entry?.translation ?? (translation as any).translation ?? '';
-    const entryExplanation = entry?.explanation ?? (translation as any).explanation ?? '';
-    const entryNuances = entry?.nuances ?? (translation as any).nuances ?? '';
-    const literalEntry = (translation.pill === 'input' && translation.entries.length > 0)
-        ? translation.entries[0]
-        : entry;
-    const entryLiteralRetranslation = literalEntry?.literalRetranslation;
-    const entryLiteralPending = literalEntry?.literalPending ?? false;
-    const entryInterpretation = entry?.interpretation;
-    const entryInterpretationPending = entry?.interpretationPending ?? false;
-    const entryPrompt = entry?.prompt ?? (translation as any).prompt ?? '';
-    const entryModelName = entry?.modelName ?? (translation as any).modelName ?? '';
-    const entryWordData = literalEntry?.wordData ?? (translation as any).wordData;
-    const entryWordPending = literalEntry?.wordPending ?? false;
-
-    if (refs.sourceEl) {
-        refs.sourceEl.innerHTML = renderMarkdown(normalizeForMarkdown(entrySource));
-    }
-    paintReplyQuote(translation, refs);
-    if (refs.replyToBtn) {
-        refs.replyToBtn.style.display = (translation.status === 'complete' || translation.status === 'error') ? '' : 'none';
-    }
-    if (refs.promptEl) {
-        refs.promptEl.textContent = entryPrompt;
-    }
-    if (refs.modelNameEl) {
-        refs.modelNameEl.textContent = entryModelName;
-    }
-
-    // Build retranslation tabs (entries > 1)
-    if (refs.retranslationTabsEl) {
-        refs.retranslationTabsEl.innerHTML = '';
-        if (translation.entries.length <= 1) {
-            refs.retranslationTabsEl.style.display = 'none';
-        } else {
-            refs.retranslationTabsEl.style.display = '';
-            const idx = translation.activeEntryIndex ?? 0;
-            const ul = document.createElement('ul');
-            ul.className = 'nav nav-tabs';
-            ul.role = 'tablist';
-            for (let i = 0; i < translation.entries.length; i++) {
-                const li = document.createElement('li');
-                li.className = 'nav-item';
-                li.role = 'presentation';
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = 'nav-link' + (i === idx ? ' active' : '');
-                btn.role = 'tab';
-                btn.textContent = getModelShortName(translation.entries[i].modelName);
-                const translationId = translation.id;
-                const entryIndex = i;
-                btn.addEventListener('click', function() {
-                    switchTranslationEntry(translationId, entryIndex);
-                });
-                li.appendChild(btn);
-                ul.appendChild(li);
-            }
-            refs.retranslationTabsEl.appendChild(ul);
-        }
-    }
-
-    if (translation.status === 'pending') {
-        if (refs.spinnerEl) refs.spinnerEl.style.display = 'block';
-        if (refs.errorEl) refs.errorEl.style.display = 'none';
-        if (refs.targetEl) refs.targetEl.innerHTML = '';
-        if (refs.regenerateLiteralBtn) refs.regenerateLiteralBtn.style.display = 'none';
-        if (refs.regenerateAnswerBtn) refs.regenerateAnswerBtn.style.display = 'none';
-        if (refs.copyAnswerBtn) refs.copyAnswerBtn.style.display = 'none';
-        if (refs.saveAnswerBtn) refs.saveAnswerBtn.style.display = 'none';
-        if (refs.stopGenerationBtn) refs.stopGenerationBtn.style.display = 'none';
-        if (refs.charCountEl) {
-            refs.charCountEl.textContent = `(${entrySource.length}/—)`;
-        }
-    } else if (translation.status === 'streaming') {
-        if (refs.spinnerEl) refs.spinnerEl.style.display = 'none';
-        if (refs.errorEl) refs.errorEl.style.display = 'none';
-        if (refs.stopGenerationBtn) refs.stopGenerationBtn.style.display = 'inline-block';
-        if (refs.regenerateLiteralBtn) refs.regenerateLiteralBtn.style.display = 'none';
-        if (refs.regenerateAnswerBtn) refs.regenerateAnswerBtn.style.display = 'none';
-        if (refs.copyAnswerBtn) refs.copyAnswerBtn.style.display = 'none';
-        if (refs.saveAnswerBtn) refs.saveAnswerBtn.style.display = 'none';
-        if (refs.charCountEl) {
-            refs.charCountEl.textContent = `(${entrySource.length}/—)`;
-        }
-
-        // Update auxiliary sections during streaming so background task results appear
-        if (refs.literalEl) {
-            const literalStreamState = literalStreamingStateMap.get(translation);
-            if (literalStreamState) {
-                if (refs.regenerateLiteralBtn) refs.regenerateLiteralBtn.style.display = 'none';
-            } else if (entryLiteralPending) {
-                refs.literalEl.innerHTML = '<div class="spinner-border spinner-border-sm" role="status"></div><span style="margin-left: 0.5rem;">Retranslating...</span>';
-                if (refs.regenerateLiteralBtn) refs.regenerateLiteralBtn.style.display = 'none';
-            } else if (entryLiteralRetranslation) {
-                refs.literalEl.innerHTML = renderMarkdown(entryLiteralRetranslation);
-                if (refs.regenerateLiteralBtn) refs.regenerateLiteralBtn.style.display = currentLiteralModel ? 'inline-block' : 'none';
-            } else {
-                refs.literalEl.innerHTML = '';
-                if (refs.regenerateLiteralBtn) refs.regenerateLiteralBtn.style.display = currentLiteralModel ? 'inline-block' : 'none';
-            }
-        }
-        if (refs.explanationEl) {
-            refs.explanationEl.innerHTML = entryExplanation ? renderMarkdown(entryExplanation) : '';
-        }
-        if (refs.nuancesEl) {
-            refs.nuancesEl.innerHTML = entryNuances ? renderMarkdown(entryNuances) : '';
-        }
-        if (refs.interpretationEl) {
-            if (entryInterpretationPending && !entryInterpretation) {
-                paintInterpretationHtml(translation, refs, INTERPRETATION_SPINNER_HTML);
-                if (refs.regenerateInterpretationBtn) refs.regenerateInterpretationBtn.style.display = 'none';
-            } else if (entryInterpretation) {
-                paintInterpretationHtml(translation, refs, renderMarkdown(entryInterpretation));
-                if (refs.regenerateInterpretationBtn) refs.regenerateInterpretationBtn.style.display = currentInterpretationModel ? 'inline-block' : 'none';
-            } else {
-                paintInterpretationHtml(translation, refs, '');
-                if (refs.regenerateInterpretationBtn) refs.regenerateInterpretationBtn.style.display = currentInterpretationModel ? 'inline-block' : 'none';
-            }
-        }
-        if (refs.regenerateLiteralBtn) refs.regenerateLiteralBtn.style.display = 'none';
-        if (refs.regenerateInterpretationBtn) refs.regenerateInterpretationBtn.style.display = 'none';
-        if (refs.sectionsArea && refs.toggleSectionsBtn) {
-            if (translation.sectionsCollapsed) {
-                refs.sectionsArea.classList.add('translation-sections-collapsed');
-                refs.toggleSectionsBtn.textContent = '▼';
-            } else {
-                refs.sectionsArea.classList.remove('translation-sections-collapsed');
-                refs.toggleSectionsBtn.textContent = '▲';
-            }
-        }
-    } else if (translation.status === 'error') {
-        if (refs.spinnerEl) refs.spinnerEl.style.display = 'none';
-        if (refs.targetEl) refs.targetEl.innerHTML = '';
-        if (refs.regenerateLiteralBtn) refs.regenerateLiteralBtn.style.display = 'none';
-        if (refs.regenerateAnswerBtn) refs.regenerateAnswerBtn.style.display = translation.pill === 'question' ? 'inline-block' : 'none';
-        if (refs.copyAnswerBtn) refs.copyAnswerBtn.style.display = translation.pill === 'question' ? 'inline-block' : 'none';
-        if (refs.saveAnswerBtn) refs.saveAnswerBtn.style.display = translation.pill === 'question' ? 'inline-block' : 'none';
-        if (refs.stopGenerationBtn) refs.stopGenerationBtn.style.display = 'none';
-        if (refs.charCountEl) {
-            refs.charCountEl.textContent = `(${entrySource.length}/—)`;
-        }
-        if (refs.errorEl) {
-            refs.errorEl.style.display = 'block';
-            if (refs.errorMessageEl) {
-                refs.errorMessageEl.textContent = translation.error ?? "Translation failed";
-            }
-        }
-    } else {
-        // 'complete' status
-        if (refs.spinnerEl) refs.spinnerEl.style.display = 'none';
-        if (refs.errorEl) refs.errorEl.style.display = 'none';
-        if (refs.stopGenerationBtn) refs.stopGenerationBtn.style.display = 'none';
-        if (refs.targetEl) {
-            if (!/\S/.test(entryTranslation)) {
-                refs.targetEl.innerHTML = '';
-                if (refs.errorEl) {
-                    refs.errorEl.style.display = 'block';
-                    if (refs.errorMessageEl) refs.errorMessageEl.textContent = 'Translation returned empty content. Try again.';
-                }
-                if (refs.charCountEl) refs.charCountEl.textContent = `(${entrySource.length}/0)`;
-                if (refs.regenerateLiteralBtn) refs.regenerateLiteralBtn.style.display = 'none';
-            } else if (translation.pill === 'question') {
-                refs.targetEl.innerHTML = renderMarkdown(entryTranslation);
-                if (refs.regenerateAnswerBtn) refs.regenerateAnswerBtn.style.display = 'inline-block';
-                if (refs.copyAnswerBtn) refs.copyAnswerBtn.style.display = 'inline-block';
-                if (refs.saveAnswerBtn) refs.saveAnswerBtn.style.display = 'inline-block';
-                if (translation.answerCollapsed) {
-                    refs.targetEl.classList.add('answer-collapsed');
-                    if (refs.toggleAnswerBtn) refs.toggleAnswerBtn.textContent = '▼';
-                    if (refs.regenerateAnswerBtn) refs.regenerateAnswerBtn.style.display = 'none';
-                    if (refs.copyAnswerBtn) refs.copyAnswerBtn.style.display = 'none';
-                    if (refs.saveAnswerBtn) refs.saveAnswerBtn.style.display = 'none';
-                } else {
-                    refs.targetEl.classList.remove('answer-collapsed');
-                    if (refs.toggleAnswerBtn) refs.toggleAnswerBtn.textContent = '▲';
-                }
-            } else {
-                refs.targetEl.innerHTML = renderMarkdown(normalizeForMarkdown(entryTranslation));
-            }
-        }
-        if (refs.charCountEl) {
-            refs.charCountEl.textContent = `(${entrySource.length}/${entryTranslation.length})`;
-        }
-
-        if (refs.literalEl) {
-            const literalStreamState = literalStreamingStateMap.get(translation);
-            if (literalStreamState) {
-                // Literal streaming is active; DOM is managed by streaming callbacks
-                if (refs.regenerateLiteralBtn) refs.regenerateLiteralBtn.style.display = 'none';
-            } else if (entryLiteralPending) {
-                refs.literalEl.innerHTML = '<div class="spinner-border spinner-border-sm" role="status"></div><span style="margin-left: 0.5rem;">Retranslating...</span>';
-                if (refs.regenerateLiteralBtn) refs.regenerateLiteralBtn.style.display = 'none';
-            } else if (entryLiteralRetranslation) {
-                refs.literalEl.innerHTML = renderMarkdown(entryLiteralRetranslation);
-                if (refs.regenerateLiteralBtn) refs.regenerateLiteralBtn.style.display = currentLiteralModel ? 'inline-block' : 'none';
-            } else {
-                refs.literalEl.innerHTML = '';
-                if (refs.regenerateLiteralBtn) refs.regenerateLiteralBtn.style.display = currentLiteralModel ? 'inline-block' : 'none';
-            }
-        }
-        if (refs.explanationEl) {
-            refs.explanationEl.innerHTML = entryExplanation ? renderMarkdown(entryExplanation) : '';
-        }
-        if (refs.nuancesEl) {
-            refs.nuancesEl.innerHTML = entryNuances ? renderMarkdown(entryNuances) : '';
-        }
-
-        if (refs.interpretationEl) {
-            if (entryInterpretationPending && !entryInterpretation) {
-                paintInterpretationHtml(translation, refs, INTERPRETATION_SPINNER_HTML);
-                if (refs.regenerateInterpretationBtn) refs.regenerateInterpretationBtn.style.display = 'none';
-            } else if (entryInterpretation) {
-                paintInterpretationHtml(translation, refs, renderMarkdown(entryInterpretation));
-                if (refs.regenerateInterpretationBtn) refs.regenerateInterpretationBtn.style.display = currentInterpretationModel ? 'inline-block' : 'none';
-            } else {
-                paintInterpretationHtml(translation, refs, '');
-                if (refs.regenerateInterpretationBtn) refs.regenerateInterpretationBtn.style.display = currentInterpretationModel ? 'inline-block' : 'none';
-            }
-        }
-
-        const literalBusy = entryLiteralPending || literalStreamingStateMap.has(translation);
-        if (refs.regenerateLiteralBtn) refs.regenerateLiteralBtn.style.display = currentLiteralModel && !literalBusy ? 'inline-block' : 'none';
-        if (refs.regenerateInterpretationBtn && !entryInterpretationPending) refs.regenerateInterpretationBtn.style.display = currentInterpretationModel ? 'inline-block' : 'none';
-
-        if (refs.sectionsArea && refs.toggleSectionsBtn) {
-            if (translation.sectionsCollapsed) {
-                refs.sectionsArea.classList.add('translation-sections-collapsed');
-                refs.toggleSectionsBtn.textContent = '▼';
-            } else {
-                refs.sectionsArea.classList.remove('translation-sections-collapsed');
-                refs.toggleSectionsBtn.textContent = '▲';
-            }
-        }
-    }
-
-    const wordsSourceText = translation.pill === 'input'
-        ? entry?.source ?? ''
-        : entry?.translation ?? '';
-    const showWordsRegenerate = translation.status === 'complete'
-        && currentWordDefModel !== null
-        && !(entry?.wordPending ?? false)
-        && wordsSourceText.trim().length > 0;
-    if (refs.regenerateWordsBtn) {
-        refs.regenerateWordsBtn.style.display = showWordsRegenerate ? 'inline-block' : 'none';
-    }
-
-    if (refs.wordsTab) {
-        const wordsPane = refs.element.querySelector('#words-pane-' + translation.id) as HTMLElement | null;
-        if (wordsPane && refs.wordsContent && wordsPane.classList.contains('active')) {
-            refs.wordsContent.innerHTML = '';
-            renderWordContent(refs.wordsContent, translation);
-        }
-    }
-
-    updateInterpretationFollowupContent(translation, refs, entryInterpretation, entryInterpretationPending);
-}
-
-/**
- * Renders all translations in the single pane, sorted by timestamp descending
+ * Renders all translations in the single pane, sorted by timestamp descending.
  * @returns {void}
  */
 export function renderAllTranslations(): void {
     const container = document.getElementById('translations-container');
-    if (!container) {
-        return;
-    }
+    if (!container) return;
 
     const sorted = [...allTranslations].sort(function(a, b) { return b.timestamp - a.timestamp; });
     const neededIds = new Set(sorted.map(function(t) { return 'translation-' + t.id; }));
-
     const existing = container.querySelectorAll('.translation-item');
-    existing.forEach(function(el) {
+    existing.forEach(function(el): void {
         if (!neededIds.has(el.id)) {
             el.remove();
         }
     });
-
+    for (const [translation, refs] of Array.from(domRefsMap.entries())) {
+        if (!allTranslations.includes(translation)) {
+            refs.element.remove();
+            disposeTranslationDomState(translation);
+        }
+    }
     const oldestFirst = [...sorted].reverse();
     for (const translation of oldestFirst) {
         renderTranslationItem(container, translation);
@@ -3455,7 +3914,7 @@ export function renderAllTranslations(): void {
 }
 
 /**
- * Renders translations for the specified pane (legacy, redirects to renderAllTranslations)
+ * Renders translations for the specified pane (legacy, redirects to renderAllTranslations).
  * @param {'input' | 'output'} _pill - Ignored
  * @returns {void}
  */
@@ -3464,93 +3923,216 @@ export function renderTranslations(_pill: 'input' | 'output'): void {
 }
 
 /**
- * Retries a failed translation
- * @param {string} translationId - ID of translation to retry
- * @returns {Promise<void>}
+ * Cancels the active translation stream for one translation alternative.
+ * @param {string} entryId - Translation alternative id
+ * @returns {void}
  */
-export async function retryTranslation(translationId: string): Promise<void> {
-    const translation = allTranslations.find(function(t) { return t.id === translationId; });
-
-    if (!translation) {
-        return;
+function cancelTranslationJob(entryId: string): void {
+    const state = streamingStateMap.get(entryId);
+    if (state) {
+        state.abort();
+        streamingStateMap.delete(entryId);
     }
-
-    // Only messages and questions have an LLM flow to retry
-    if (translation.pill !== 'input' && translation.pill !== 'output' && translation.pill !== 'question') {
-        return;
-    }
-
-    // Abort any existing stream for this translation
-    const existingStreamState = streamingStateMap.get(translation);
-    if (existingStreamState) {
-        existingStreamState.abort();
-        streamingStateMap.delete(translation);
-    }
-
-    ensureEntries(translation);
-    const activeIdx = translation.activeEntryIndex ?? 0;
-    const entry = translation.entries[activeIdx];
-    if (!entry) return;
-
-    translation.status = 'streaming';
-    translation.error = null;
-    translation.entries[activeIdx].wordDefinitions = undefined;
-    translation.entries[activeIdx].wordData = undefined;
-    translation.entries[activeIdx].wordPending = false;
-    renderAllTranslations();
-
-    const session = await loadSession(currentSessionId);
-    const effectiveModel = getTranslationModelToUse(session);
-    if (!config || !effectiveModel || !config!.openRouterApiKey!) {
-        ui.displayError("Cannot retry: no model selected or no API key");
-        return;
-    }
-
-    const reasoningLevel = getTranslationReasoningToUse(session);
-
-    if (translation.pill === 'question') {
-        const myLang = LANGUAGES.find(function(l) { return l.id === session?.myLanguage; });
-        const myLangName = myLang?.name ?? session?.myLanguage ?? 'English';
-        const questionModel = getQuestionModelToUse(session);
-        const questionReasoning = getQuestionReasoningToUse(session);
-        if (!questionModel) {
-            ui.displayError('No model configured for question');
-            return;
-        }
-        console.log(`[retryTranslation] Re-asking question with model: ${questionModel}, chars: ${entry.source.length}`);
-        const userMessage = await buildQuestionMessage(entry.source, myLangName);
-
-        // Delegate to question streaming handler
-        await handleQuestionStreaming(translation, userMessage, questionModel, questionReasoning);
-        return;
-    }
-
-    console.log(`[retryTranslation] Retrying translation with model: ${effectiveModel}, mode: ${translation.pill}`);
-
-    const systemPrompt = translation.pill === 'input' ? INPUT_SYSTEM_PROMPT : OUTPUT_SYSTEM_PROMPT;
-
-    // Delegate to streaming handler with timestamp rename and no background tasks
-    await handleTranslateStreaming(
-        translation,
-        translation.pill,
-        systemPrompt,
-        effectiveModel,
-        reasoningLevel,
-        {
-            oldTimestampToDelete: translation.timestamp,
-            skipBackgroundTasks: true
-        }
-    );
 }
 
 /**
- * Deletes a translation from the session history
+ * Cancels the active literal stream for one translation alternative.
+ * @param {string} entryId - Translation alternative id
+ * @returns {void}
+ */
+function cancelLiteralJob(entryId: string): void {
+    const state = literalStreamingStateMap.get(entryId);
+    if (state) {
+        state.abort();
+        literalStreamingStateMap.delete(entryId);
+    }
+}
+
+/**
+ * Invalidates an active word-definition request for one translation alternative.
+ * @param {string} entryId - Translation alternative id
+ * @returns {void}
+ */
+function invalidateWordJob(entryId: string): void {
+    wordJobs.delete(entryId);
+}
+
+/**
+ * Cancels the active interpretation stream for one interpretation alternative.
+ * @param {string} interpretationId - Interpretation id
+ * @returns {void}
+ */
+function cancelInterpretationJob(interpretationId: string): void {
+    const state = interpretationStreamingStateMap.get(interpretationId);
+    if (state) {
+        state.abort();
+        interpretationStreamingStateMap.delete(interpretationId);
+    }
+}
+
+/**
+ * Cancels the active follow-up stream for one interpretation alternative.
+ * @param {string} interpretationId - Interpretation id
+ * @returns {void}
+ */
+function cancelFollowupJob(interpretationId: string): void {
+    const job = interpretationFollowupJobs.get(interpretationId);
+    if (job) {
+        job.abort();
+        interpretationFollowupJobs.delete(interpretationId);
+    }
+}
+
+/**
+ * Cancels all jobs belonging to one translation alternative.
+ * @param {string} entryId - Translation alternative id
+ * @param {boolean} includeInterpretations - Whether to cancel interpretation/follow-up jobs too
+ * @returns {void}
+ */
+function cancelJobsForAlternative(entryId: string, includeInterpretations: boolean): void {
+    cancelTranslationJob(entryId);
+    cancelLiteralJob(entryId);
+    invalidateWordJob(entryId);
+    if (!includeInterpretations) return;
+    const translation = allTranslations.find(function(t: Translation): boolean {
+        return t.entries.some(function(entry: TranslationEntry): boolean { return entry.id === entryId; });
+    });
+    const entry = translation?.entries.find(function(item: TranslationEntry): boolean { return item.id === entryId; });
+    if (!entry) return;
+    for (const interpretation of entry.interpretations) {
+        cancelInterpretationJob(interpretation.id);
+        cancelFollowupJob(interpretation.id);
+    }
+}
+
+/**
+ * Aborts all in-flight jobs and clears ephemeral session UI state.
+ * @returns {void}
+ */
+function clearRuntimeStateForSessionChange(): void {
+    streamingStateMap.forEach(function(state: StreamingState): void { state.abort(); });
+    streamingStateMap.clear();
+    literalStreamingStateMap.forEach(function(state: LiteralStreamingState): void { state.abort(); });
+    literalStreamingStateMap.clear();
+    interpretationStreamingStateMap.forEach(function(state: InterpretationStreamingState): void { state.abort(); });
+    interpretationStreamingStateMap.clear();
+    interpretationFollowupJobs.forEach(function(job: FollowupStreamingState): void { job.abort(); });
+    interpretationFollowupJobs.clear();
+    wordJobs.clear();
+    autoSectionsStarted.clear();
+    followupThreads.clear();
+    activeSectionByTranslation.clear();
+    domRefsMap.clear();
+    alternativeRefsMap.clear();
+    interpretationGroupRefsMap.clear();
+    interpretationRefsMap.clear();
+}
+
+/**
+ * Retries a failed translation or question.
+ * @param {string} translationId - ID of translation to retry
+ * @param {string} [entryId] - Specific translation alternative to retry
+ * @returns {Promise<void>}
+ */
+export async function retryTranslation(translationId: string, entryId?: string): Promise<void> {
+    const translation = allTranslations.find(function(t) { return t.id === translationId; });
+    if (!translation) return;
+    if (translation.pill !== 'input' && translation.pill !== 'output' && translation.pill !== 'question') return;
+
+    const session = await loadSession(currentSessionId);
+    if (translation.pill === 'question') {
+        const entry = getPrimaryAlternative(translation);
+        if (!entry) return;
+        const questionModel = getQuestionModelToUse(session);
+        if (!config || !config.openRouterApiKey || !questionModel) {
+            ui.displayError('No model configured for question');
+            return;
+        }
+        cancelTranslationJob(entry.id);
+        translation.status = 'streaming';
+        translation.error = null;
+        entry.status = 'streaming';
+        entry.error = null;
+        updateTranslationItem(translation);
+        const myLang = LANGUAGES.find(function(l) { return l.id === session?.myLanguage; });
+        const myLangName = myLang?.name ?? session?.myLanguage ?? 'English';
+        const userMessage = await buildQuestionMessage(entry.source, myLangName);
+        await handleQuestionStreaming(translation, userMessage, questionModel, getQuestionReasoningToUse(session));
+        return;
+    }
+
+    ensureEntries(translation);
+    const entry = entryId ? getAlternativeById(translation, entryId) : getPrimaryAlternative(translation);
+    if (!entry) return;
+    const effectiveModel = entry.model || getTranslationModelToUse(session);
+    if (!config || !config.openRouterApiKey || !effectiveModel) {
+        ui.displayError('Cannot retry: no model selected or no API key');
+        return;
+    }
+    cancelJobsForAlternative(entry.id, true);
+    for (const interpretation of entry.interpretations) {
+        followupThreads.delete(interpretation.id);
+    }
+    resetTranslationAlternativeForGeneration(entry, translation.pill === 'input' && entry.id === getSourceSectionsEntry(translation)?.id);
+    autoSectionsStarted.delete(entry.id + ':sections');
+    autoSectionsStarted.delete(entry.id + ':interp');
+    syncTopLevelFromPrimary(translation);
+    updateTranslationItem(translation);
+    const systemPrompt = translation.pill === 'input' ? INPUT_SYSTEM_PROMPT : OUTPUT_SYSTEM_PROMPT;
+    await handleTranslateStreaming(translation, entry.id, translation.pill, systemPrompt, effectiveModel, getTranslationReasoningToUse(session), {
+        skipBackgroundTasks: false
+    });
+}
+
+/**
+ * Resets one translation alternative before regenerating it, clearing derived output.
+ * @param {TranslationEntry} entry - Alternative to reset
+ * @param {boolean} [preserveSourceSections] - Keep shared input source literal/word data
+ * @returns {void}
+ */
+function resetTranslationAlternativeForGeneration(entry: TranslationEntry, preserveSourceSections: boolean = false): void {
+    entry.translation = '';
+    entry.explanation = '';
+    entry.nuances = '';
+    entry.reasoning = '';
+    entry.reasoningDetails = '';
+    if (!preserveSourceSections) {
+        entry.literalRetranslation = undefined;
+        entry.literalPending = false;
+        entry.wordDefinitions = undefined;
+        entry.wordData = undefined;
+        entry.wordPending = false;
+    } else {
+        entry.literalPending = false;
+        entry.wordPending = false;
+    }
+    entry.status = 'streaming';
+    entry.error = null;
+    entry.interpretations = [];
+    entry.generationId = undefined;
+    entry.usage = undefined;
+    entry.cost = undefined;
+}
+
+/**
+ * Deletes a translation from the session history and cancels all its jobs.
  * @param {string} translationId - ID of translation to delete
  * @returns {Promise<void>}
  */
 export async function deleteTranslation(translationId: string): Promise<void> {
     const translation = allTranslations.find(function(t) { return t.id === translationId; });
     if (!translation) return;
+
+    ensureEntries(translation);
+    for (const entry of translation.entries) {
+        cancelJobsForAlternative(entry.id, true);
+        for (const interpretation of entry.interpretations) {
+            cancelInterpretationJob(interpretation.id);
+            cancelFollowupJob(interpretation.id);
+            followupThreads.delete(interpretation.id);
+        }
+    }
+    disposeTranslationDomState(translation);
 
     const element = document.getElementById('translation-' + translationId);
     if (element) element.remove();
@@ -3560,108 +4142,125 @@ export async function deleteTranslation(translationId: string): Promise<void> {
 
     const timestampIdx = sessionTranslationTimestamps.indexOf(translation.timestamp);
     if (timestampIdx !== -1) sessionTranslationTimestamps.splice(timestampIdx, 1);
-
     await deleteSessionTranslation(currentSessionId, translation.timestamp);
-
-    // A deleted item may have been the only one on its day
     sessionActiveDays = groupTimestampsByDay(sessionTranslationTimestamps);
 }
 
 /**
- * Options for regenerating a translation.
- * @property {boolean} [preserveTimestamp] - Keep the existing timestamp so the message stays in place
- */
-interface RegenerateTranslationOptions {
-    preserveTimestamp?: boolean;
-}
-
-/**
- * Regenerates a translation for input or output mode by appending a new entry
- * @param {string} translationId - ID of translation to regenerate
- * @param {RegenerateTranslationOptions} [options] - Regeneration options
+ * Adds another translation alternative using the chosen model.
+ * @param {string} translationId - Translation message id
+ * @param {string} model - Chosen model id
  * @returns {Promise<void>}
  */
-async function regenerateTranslationById(
-    translationId: string,
-    options?: RegenerateTranslationOptions
-): Promise<void> {
+export async function addTranslationAlternative(translationId: string, model: string): Promise<void> {
     const translation = allTranslations.find(function(t) { return t.id === translationId; });
-    if (!translation || (translation.pill !== 'input' && translation.pill !== 'output')) {
-        return;
-    }
-
-    // Abort any existing stream
-    const existingStreamState = streamingStateMap.get(translation);
-    if (existingStreamState) {
-        existingStreamState.abort();
-        streamingStateMap.delete(translation);
-    }
-
+    if (!translation || (translation.pill !== 'input' && translation.pill !== 'output')) return;
     ensureEntries(translation);
-    const activeIdx = translation.activeEntryIndex ?? 0;
-    const currentEntry = translation.entries[activeIdx];
-    if (!currentEntry) return;
-
-    // Create the new entry entry with current source and intent
-    const newEntry: TranslationEntry = {
-        source: currentEntry.source,
-        intent: currentEntry.intent,
-        model: currentEntry.model,
-        modelName: currentEntry.modelName,
-        prompt: currentEntry.prompt,
-        promptContent: currentEntry.promptContent,
-        translation: '',
-        explanation: '',
-        nuances: '',
-        reasoning: '',
-        reasoningDetails: '',
-        literalRetranslation: undefined,
-        literalPending: false,
-        wordDefinitions: undefined,
-        wordData: undefined,
-        wordPending: false,
-        interpretation: undefined,
-        interpretationPending: false
-    };
-    translation.entries.push(newEntry);
-    translation.activeEntryIndex = translation.entries.length - 1;
-    translation.status = 'streaming';
-    translation.error = null;
-    renderAllTranslations();
-
+    const primary = getPrimaryAlternative(translation);
+    if (!primary) return;
     const session = await loadSession(currentSessionId);
-    const effectiveModel = getTranslationModelToUse(session);
-    if (!config || !effectiveModel || !config!.openRouterApiKey!) {
-        ui.displayError("Cannot regenerate: no model selected or no API key");
+    if (!config || !config.openRouterApiKey || !model) {
+        ui.displayError('Cannot add translation: no model selected or no API key');
         return;
     }
-    const reasoningLevel = getTranslationReasoningToUse(session);
-
-    const mode = translation.pill;
-    const systemPrompt = mode === 'input' ? INPUT_SYSTEM_PROMPT : OUTPUT_SYSTEM_PROMPT;
-
-    console.log(`[regenerateTranslationById] Regenerating with model: ${effectiveModel}`);
-
-    const streamingOptions: TranslateStreamingOptions = {
-        skipBackgroundTasks: true
-    };
-    if (!options?.preserveTimestamp) {
-        streamingOptions.oldTimestampToDelete = translation.timestamp;
-    }
-
-    // Delegate to streaming handler; omit the rename for annotation edits so the message stays in place
-    await handleTranslateStreaming(
-        translation,
-        mode,
-        systemPrompt,
-        effectiveModel,
-        reasoningLevel,
-        streamingOptions
-    );
+    const entry = createPendingTranslationAlternative({
+        id: generateUuid(),
+        source: primary.source,
+        intent: primary.intent,
+        model: model,
+        modelName: getModelName(model),
+        prompt: primary.prompt,
+        promptContent: primary.promptContent
+    });
+    entry.status = 'streaming';
+    translation.entries.push(entry);
+    updateTranslationItem(translation);
+    await saveSessionTranslation(currentSessionId, translation);
+    const systemPrompt = translation.pill === 'input' ? INPUT_SYSTEM_PROMPT : OUTPUT_SYSTEM_PROMPT;
+    await handleTranslateStreaming(translation, entry.id, translation.pill, systemPrompt, model, getTranslationReasoningToUse(session), {
+        skipBackgroundTasks: false
+    });
 }
 
 /**
- * Retranslates an existing translation with edited source and/or intent
+ * Regenerates one translation alternative in place using its stored model.
+ * @param {string} translationId - Translation message id
+ * @param {string} entryId - Alternative id to regenerate
+ * @returns {Promise<void>}
+ */
+export async function regenerateTranslationAlternative(translationId: string, entryId: string): Promise<void> {
+    const translation = allTranslations.find(function(t) { return t.id === translationId; });
+    if (!translation || (translation.pill !== 'input' && translation.pill !== 'output')) return;
+    ensureEntries(translation);
+    const entry = getAlternativeById(translation, entryId);
+    if (!entry) return;
+    const session = await loadSession(currentSessionId);
+    const effectiveModel = entry.model || getTranslationModelToUse(session);
+    if (!config || !config.openRouterApiKey || !effectiveModel) {
+        ui.displayError('Cannot regenerate: no model selected or no API key');
+        return;
+    }
+    cancelJobsForAlternative(entry.id, true);
+    for (const interpretation of entry.interpretations) {
+        cancelInterpretationJob(interpretation.id);
+        cancelFollowupJob(interpretation.id);
+        followupThreads.delete(interpretation.id);
+        interpretationRefsMap.delete(interpretation.id);
+    }
+    interpretationGroupRefsMap.delete(entry.id);
+    resetTranslationAlternativeForGeneration(entry, translation.pill === 'input' && entry.id === getSourceSectionsEntry(translation)?.id);
+    entry.model = effectiveModel;
+    entry.modelName = getModelName(effectiveModel);
+    autoSectionsStarted.delete(entry.id + ':sections');
+    autoSectionsStarted.delete(entry.id + ':interp');
+    syncTopLevelFromPrimary(translation);
+    updateTranslationItem(translation);
+    await saveSessionTranslation(currentSessionId, translation);
+    const systemPrompt = translation.pill === 'input' ? INPUT_SYSTEM_PROMPT : OUTPUT_SYSTEM_PROMPT;
+    await handleTranslateStreaming(translation, entry.id, translation.pill, systemPrompt, effectiveModel, getTranslationReasoningToUse(session), {
+        skipBackgroundTasks: false
+    });
+}
+
+/**
+ * Removes a translation alternative, keeping at least one alternative.
+ * @param {string} translationId - Translation message id
+ * @param {string} entryId - Alternative id to remove
+ * @returns {Promise<void>}
+ */
+export async function removeTranslationAlternative(translationId: string, entryId: string): Promise<void> {
+    const translation = allTranslations.find(function(t) { return t.id === translationId; });
+    if (!translation || (translation.pill !== 'input' && translation.pill !== 'output')) return;
+    ensureEntries(translation);
+    const index = translation.entries.findIndex(function(entry: TranslationEntry): boolean { return entry.id === entryId; });
+    if (index === -1 || translation.entries.length <= 1) return;
+    const entry = translation.entries[index];
+    cancelJobsForAlternative(entry.id, true);
+    for (const interpretation of entry.interpretations) {
+        cancelInterpretationJob(interpretation.id);
+        cancelFollowupJob(interpretation.id);
+        followupThreads.delete(interpretation.id);
+        interpretationRefsMap.delete(interpretation.id);
+    }
+    if (translation.pill === 'input' && index === 0) {
+        const next = translation.entries[1];
+        next.literalRetranslation = entry.literalRetranslation;
+        next.literalPending = false;
+        next.wordDefinitions = entry.wordDefinitions;
+        next.wordData = entry.wordData;
+        next.wordPending = false;
+    }
+    translation.entries.splice(index, 1);
+    disposeAlternativeDomState(entry.id);
+    interpretationGroupRefsMap.delete(entry.id);
+    ensureEntries(translation);
+    syncTopLevelFromPrimary(translation);
+    await saveSessionTranslation(currentSessionId, translation);
+    updateTranslationItem(translation);
+}
+
+/**
+ * Retranslates an existing translation with edited source and/or intent.
  * @param {string} translationId - ID of translation to retranslate
  * @param {string} newSource - New source text
  * @param {string} newIntent - New intent text
@@ -3669,306 +4268,327 @@ async function regenerateTranslationById(
  */
 export async function retranslateFromEdit(translationId: string, newSource: string, newIntent: string): Promise<void> {
     const translation = allTranslations.find(function(t) { return t.id === translationId; });
-
-    if (!translation) {
-        return;
-    }
-
-    // Abort any existing stream
-    const existingStreamState = streamingStateMap.get(translation);
-    if (existingStreamState) {
-        existingStreamState.abort();
-        streamingStateMap.delete(translation);
-    }
+    if (!translation) return;
+    if (translation.pill !== 'input' && translation.pill !== 'output') return;
 
     const session = await loadSession(currentSessionId);
     const effectiveModel = getTranslationModelToUse(session);
-    if (!config || !effectiveModel || !config!.openRouterApiKey!) {
-        ui.displayError("Cannot retranslate: no model selected or no API key");
+    if (!config || !effectiveModel || !config.openRouterApiKey) {
+        ui.displayError('Cannot retranslate: no model selected or no API key');
         return;
     }
-
+    ensureEntries(translation);
+    const previousPrimary = getPrimaryAlternative(translation);
+    const oldEntries = translation.entries.slice();
+    for (const oldEntry of oldEntries) {
+        cancelJobsForAlternative(oldEntry.id, true);
+        for (const interpretation of oldEntry.interpretations) {
+            cancelInterpretationJob(interpretation.id);
+            cancelFollowupJob(interpretation.id);
+            followupThreads.delete(interpretation.id);
+            interpretationRefsMap.delete(interpretation.id);
+        }
+        disposeAlternativeDomState(oldEntry.id);
+        interpretationGroupRefsMap.delete(oldEntry.id);
+    }
     const reasoningLevel = getTranslationReasoningToUse(session);
-    const myLang = LANGUAGES.find(function(l) { return l.id === session?.myLanguage; });
-    const myLangName = myLang?.name ?? session?.myLanguage ?? 'English';
     const theirLang = LANGUAGES.find(function(l) { return l.id === session?.theirLanguage; });
     const promptName = translation.pill === 'input'
         ? session?.interlocutorName ?? theirLang?.name ?? 'Foreign'
         : 'Me';
-
-    translation.status = 'streaming';
-    translation.error = null;
-    translation.entries = [{
+    const newEntry = createPendingTranslationAlternative({
+        id: generateUuid(),
         source: newSource,
         intent: newIntent,
-        model: effectiveModel ?? '',
-        modelName: getModelName(effectiveModel ?? ''),
+        model: effectiveModel,
+        modelName: getModelName(effectiveModel),
         prompt: promptName,
-        promptContent: translation.entries?.[translation.activeEntryIndex ?? 0]?.promptContent ?? '',
-        translation: '',
-        explanation: '',
-        nuances: '',
-        reasoning: '',
-        reasoningDetails: '',
-        literalRetranslation: undefined,
-        literalPending: false,
-        wordDefinitions: undefined,
-        wordData: undefined,
-        wordPending: false,
-        interpretation: undefined,
-        interpretationPending: false
-    }];
+        promptContent: previousPrimary?.promptContent ?? ''
+    });
+    newEntry.status = 'streaming';
+    translation.status = 'streaming';
+    translation.error = null;
+    translation.entries = [newEntry];
     translation.activeEntryIndex = 0;
-    syncTopLevelFromActive(translation);
-    renderAllTranslations();
-
-    if (translation.pill !== 'input' && translation.pill !== 'output') {
-        console.error('[retranslateFromEdit] Cannot retranslate this item type');
-        return;
-    }
-    const mode = translation.pill;
-    console.log(`[retranslateFromEdit] Starting streaming translation with model: ${effectiveModel}, mode: ${mode}`);
-
-    const systemPrompt = mode === 'input' ? INPUT_SYSTEM_PROMPT : OUTPUT_SYSTEM_PROMPT;
-
-    // Delegate to streaming handler with timestamp rename and background tasks
-    await handleTranslateStreaming(
-        translation,
-        mode,
-        systemPrompt,
-        effectiveModel,
-        reasoningLevel,
-        {
-            oldTimestampToDelete: translation.timestamp,
-            skipBackgroundTasks: false
-        }
-    );
+    syncTopLevelFromPrimary(translation);
+    updateTranslationItem(translation);
+    const systemPrompt = translation.pill === 'input' ? INPUT_SYSTEM_PROMPT : OUTPUT_SYSTEM_PROMPT;
+    await handleTranslateStreaming(translation, newEntry.id, translation.pill, systemPrompt, effectiveModel, reasoningLevel, {
+        oldTimestampToDelete: translation.timestamp,
+        skipBackgroundTasks: false
+    });
 }
 
 /**
- * Regenerates the interpretation for a completed output translation
- * @param {string} translationId - ID of translation to regenerate interpretation for
+ * Adds an interpretation alternative to a completed output translation alternative.
+ * @param {string} translationId - Translation message id
+ * @param {string} entryId - Translation alternative id
+ * @param {string} model - Chosen interpretation model id
  * @returns {Promise<void>}
  */
-export async function regenerateInterpretation(translationId: string): Promise<void> {
+export async function addInterpretationAlternative(translationId: string, entryId: string, model: string): Promise<void> {
     const translation = allTranslations.find(function(t) { return t.id === translationId; });
-
-    if (!translation) {
-        return;
-    }
-
-    if (translation.pill !== 'output') {
-        return;
-    }
-
-    const session = await loadSession(currentSessionId);
-    if (!getInterpretationModelToUse(session)) {
-        console.error('[regenerateInterpretation] No interpretation model configured');
-        return;
-    }
-
-    if (!config || !config.openRouterApiKey) {
-        console.error('[regenerateInterpretation] No API key');
-        return;
-    }
-
+    if (!translation || translation.pill !== 'output') return;
     ensureEntries(translation);
-    const activeIdx = translation.activeEntryIndex ?? 0;
-    const entry = translation.entries[activeIdx];
-    if (!entry) return;
+    const entry = getAlternativeById(translation, entryId);
+    if (!entry || entry.status !== 'complete' || !entry.translation.trim()) return;
+    if (!config || !config.openRouterApiKey || !model) {
+        ui.displayError('Cannot add interpretation: no model selected or no API key');
+        return;
+    }
+    const interpretation = createPendingInterpretationAlternative(generateUuid(), model, getModelName(model));
+    interpretation.status = 'streaming';
+    entry.interpretations.push(interpretation);
+    getOrCreateFollowupThread(interpretation.id);
+    updateTranslationItem(translation);
+    await saveSessionTranslation(currentSessionId, translation);
+    await generateInterpretationAlternative(translation, entry, interpretation);
+}
 
-    abortExistingInterpretation(translation);
-    startInterpretationStreaming(translation);
-    entry.interpretationPending = true;
-    entry.interpretation = undefined;
+/**
+ * Streams one interpretation alternative into its card.
+ * @param {Translation} translation - Owning translation
+ * @param {TranslationEntry} entry - Translation alternative being interpreted
+ * @param {InterpretationAlternative} interpretation - Interpretation alternative to fill
+ * @returns {Promise<void>}
+ */
+async function generateInterpretationAlternative(
+    translation: Translation,
+    entry: TranslationEntry,
+    interpretation: InterpretationAlternative
+): Promise<void> {
+    const startSessionId = currentSessionId;
+    const session = await loadSession(startSessionId);
+    if (startSessionId !== currentSessionId || !allTranslations.includes(translation)) return;
+    const model = interpretation.model || getInterpretationModelToUse(session);
+    if (!config || !config.openRouterApiKey || !model) {
+        interpretation.status = 'error';
+        interpretation.error = 'No model or API key configured for interpretation.';
+        updateTranslationItem(translation);
+        return;
+    }
+    interpretation.model = model;
+    interpretation.modelName = interpretation.modelName || getModelName(model);
+    cancelInterpretationJob(interpretation.id);
+    cancelFollowupJob(interpretation.id);
+    followupThreads.delete(interpretation.id);
+    getOrCreateFollowupThread(interpretation.id);
+    interpretation.text = '';
+    interpretation.reasoning = '';
+    interpretation.status = 'streaming';
+    interpretation.error = null;
+    interpretation.generationId = undefined;
     updateTranslationItem(translation);
 
-    const message = await buildInterpretationMessage(translation);
-    const interpModel = getInterpretationModelToUse(session)!;
-    console.log('[regenerateInterpretation] Starting interpretation with model:', interpModel);
+    const jobSessionId = startSessionId;
+    const streamState: InterpretationStreamingState = {
+        abort: () => undefined,
+        entryId: entry.id,
+        interpretationId: interpretation.id,
+        sessionId: jobSessionId,
+        accumulatedText: '',
+        renderedUpTo: 0,
+        hasPainted: false
+    };
+    interpretationStreamingStateMap.set(interpretation.id, streamState);
+    let message: string;
+    try {
+        message = await buildInterpretationMessage(translation, entry);
+    } catch (error) {
+        if (interpretationStreamingStateMap.get(interpretation.id) === streamState) {
+            interpretationStreamingStateMap.delete(interpretation.id);
+            interpretation.status = 'error';
+            interpretation.error = (error as Error).message;
+            updateTranslationItem(translation);
+        }
+        return;
+    }
+    if (interpretationStreamingStateMap.get(interpretation.id) !== streamState || jobSessionId !== currentSessionId) {
+        return;
+    }
     const abortHandle = streamSendChatMessage(
-        config!.openRouterApiKey!,
+        config.openRouterApiKey,
         message,
         buildInterpretationSystemPrompt(session),
-        interpModel,
+        model,
         {
             onChunk: function(text: string, reasoning: string): void {
-                entry.interpretation = text;
-                const iRefs = domRefsMap.get(translation);
-                if (!iRefs) return;
-                if (reasoning && iRefs.interpretationThinkingEl && iRefs.interpretationThinkingContentEl) {
-                    iRefs.interpretationThinkingEl.style.display = '';
-                    iRefs.interpretationThinkingContentEl.textContent = reasoning;
+                if (interpretationStreamingStateMap.get(interpretation.id) !== streamState) return;
+                interpretation.text = text;
+                interpretation.reasoning = reasoning;
+                const refs = interpretationRefsMap.get(interpretation.id);
+                if (refs) {
+                    if (reasoning && refs.thinkingEl && refs.thinkingContentEl && !text) {
+                        refs.thinkingEl.style.display = '';
+                        refs.thinkingContentEl.textContent = reasoning;
+                    }
+                    if (text) {
+                        if (refs.thinkingEl) refs.thinkingEl.style.display = 'none';
+                        scheduleStreamRender(streamState, function(): void {
+                            if (interpretationStreamingStateMap.get(interpretation.id) !== streamState) return;
+                            const currentRefs = interpretationRefsMap.get(interpretation.id);
+                            if (currentRefs?.markdownEl) currentRefs.markdownEl.innerHTML = renderMarkdown(text);
+                            if (currentRefs?.rawEl) currentRefs.rawEl.textContent = '';
+                        });
+                    }
                 }
-                if (iRefs.regenerateInterpretationBtn) {
-                    iRefs.regenerateInterpretationBtn.style.display = 'none';
-                }
-                const streamState = interpretationStreamingStateMap.get(translation);
-                if (!streamState) return;
-                streamState.accumulatedText = text;
-                scheduleStreamRender(streamState, function(): void {
-                    renderInterpretationStreaming(translation);
-                });
             },
-            onDone: function(fullText: string, fullReasoning: string, generationId: string | null, usage?: StreamUsage): void {
-                interpretationAbortMap.delete(translation);
-                stopInterpretationStreaming(translation);
-                entry.interpretation = fullText;
-                entry.interpretationPending = false;
-                const iRefs = domRefsMap.get(translation);
-                if (iRefs?.interpretationThinkingEl) {
-                    iRefs.interpretationThinkingEl.style.display = 'none';
-                }
-                if (usage && entry) {
-                    entry.usage = {
+            onDone: function(fullText: string, _fullReasoning: string, generationId: string | null, usage?: StreamUsage): void {
+                if (interpretationStreamingStateMap.get(interpretation.id) !== streamState) return;
+                interpretationStreamingStateMap.delete(interpretation.id);
+                cancelStreamRender(streamState);
+                interpretation.text = fullText;
+                interpretation.reasoning = '';
+                interpretation.status = 'complete';
+                interpretation.error = null;
+                if (generationId) interpretation.generationId = generationId;
+                if (usage) {
+                    interpretation.usage = {
                         promptTokens: usage.prompt_tokens,
                         completionTokens: usage.completion_tokens,
                         totalTokens: usage.total_tokens
                     };
                 }
-                if (generationId && entry) {
-                    entry.generationId = generationId;
-                }
-                syncTopLevelFromActive(translation);
-                saveSessionTranslation(currentSessionId, translation);
+                syncTopLevelFromPrimary(translation);
+                void saveSessionTranslation(jobSessionId, translation);
                 updateTranslationItem(translation);
             },
             onError: function(error: Error): void {
-                interpretationAbortMap.delete(translation);
-                stopInterpretationStreaming(translation);
-                console.error('[regenerateInterpretation] Error:', error);
-                entry.interpretationPending = false;
-                entry.interpretation = undefined;
-                const iRefs = domRefsMap.get(translation);
-                if (iRefs?.interpretationThinkingEl) {
-                    iRefs.interpretationThinkingEl.style.display = 'none';
-                }
+                if (interpretationStreamingStateMap.get(interpretation.id) !== streamState) return;
+                interpretationStreamingStateMap.delete(interpretation.id);
+                cancelStreamRender(streamState);
+                interpretation.status = 'error';
+                interpretation.error = error.message;
+                console.error('[interpretation] Error:', error);
                 updateTranslationItem(translation);
             }
         },
         getInterpretationReasoningToUse(session),
-        config!.temperature
+        config.temperature
     );
-    interpretationAbortMap.set(translation, abortHandle.abort);
+    streamState.abort = abortHandle.abort;
 }
 
 /**
- * Regenerates the literal retranslation for a completed message.
- * @param {string} translationId - ID of the message
+ * Regenerates a specific interpretation alternative in place.
+ * @param {string} translationId - Translation message id
+ * @param {string} entryId - Translation alternative id
+ * @param {string} interpretationId - Interpretation id
  * @returns {Promise<void>}
  */
-async function regenerateLiteralSection(translationId: string): Promise<void> {
+export async function regenerateInterpretation(translationId: string, entryId: string, interpretationId: string): Promise<void> {
     const translation = allTranslations.find(function(t) { return t.id === translationId; });
-    if (!translation) {
-        return;
-    }
-    if (translation.pill !== 'input' && translation.pill !== 'output') {
-        return;
-    }
-
+    if (!translation || translation.pill !== 'output') return;
+    ensureEntries(translation);
+    const entry = getAlternativeById(translation, entryId);
+    const interpretation = entry ? getInterpretationById(entry, interpretationId) : undefined;
+    if (!entry || !interpretation) return;
     const session = await loadSession(currentSessionId);
-    if (!session) {
-        console.error('[regenerateLiteral] No session found');
+    const model = interpretation.model || getInterpretationModelToUse(session);
+    if (!config || !config.openRouterApiKey || !model) {
+        console.error('[regenerateInterpretation] No interpretation model or API key');
         return;
     }
-    if (!config || !config.openRouterApiKey) {
-        console.error('[regenerateLiteral] No API key');
-        return;
-    }
+    cancelInterpretationJob(interpretation.id);
+    cancelFollowupJob(interpretation.id);
+    followupThreads.delete(interpretation.id);
+    interpretation.model = model;
+    interpretation.modelName = getModelName(model);
+    await generateInterpretationAlternative(translation, entry, interpretation);
+}
 
+/**
+ * Removes one interpretation alternative and its follow-up thread.
+ * @param {string} translationId - Translation message id
+ * @param {string} entryId - Translation alternative id
+ * @param {string} interpretationId - Interpretation id
+ * @returns {Promise<void>}
+ */
+export async function removeInterpretationAlternative(translationId: string, entryId: string, interpretationId: string): Promise<void> {
+    const translation = allTranslations.find(function(t) { return t.id === translationId; });
+    if (!translation || translation.pill !== 'output') return;
+    ensureEntries(translation);
+    const entry = getAlternativeById(translation, entryId);
+    if (!entry) return;
+    const index = entry.interpretations.findIndex(function(item: InterpretationAlternative): boolean { return item.id === interpretationId; });
+    if (index === -1) return;
+    cancelInterpretationJob(interpretationId);
+    cancelFollowupJob(interpretationId);
+    followupThreads.delete(interpretationId);
+    interpretationRefsMap.delete(interpretationId);
+    entry.interpretations.splice(index, 1);
+    syncTopLevelFromPrimary(translation);
+    await saveSessionTranslation(currentSessionId, translation);
+    updateTranslationItem(translation);
+}
+
+/**
+ * Regenerates the literal retranslation for a specific alternative (or shared input source).
+ * @param {string} translationId - Translation message id
+ * @param {string} entryId - Translation alternative id
+ * @returns {Promise<void>}
+ */
+async function regenerateLiteralSection(translationId: string, entryId: string): Promise<void> {
+    const translation = allTranslations.find(function(t) { return t.id === translationId; });
+    if (!translation || (translation.pill !== 'input' && translation.pill !== 'output')) return;
+    const session = await loadSession(currentSessionId);
+    if (!session || !config || !config.openRouterApiKey) return;
     const literalModel = getLiteralModelToUse(session);
-    if (!literalModel) {
-        return;
-    }
-
+    if (!literalModel) return;
     ensureEntries(translation);
-    const entry = translation.entries[translation.activeEntryIndex ?? 0];
-    if (!entry) {
-        return;
-    }
-
+    const entry = translation.pill === 'input'
+        ? getSourceSectionsEntry(translation)
+        : getAlternativeById(translation, entryId);
+    if (!entry) return;
     const literalUserMessage = translation.pill === 'input' ? entry.source : entry.translation;
-    if (!literalUserMessage.trim()) {
-        return;
-    }
-
+    if (!literalUserMessage.trim()) return;
     const myLang = LANGUAGES.find(function(l) { return l.id === session.myLanguage; });
     const myLangName = myLang?.name ?? session.myLanguage ?? 'English';
-    console.log('[regenerateLiteral] Starting literal retranslation with model:', literalModel);
-    console.log('[regenerateLiteral] Input text (' + translation.pill + '):', literalUserMessage.substring(0, 200));
-
-    handleLiteralRetranslationStreaming(
-        translation,
-        literalUserMessage,
-        literalModel,
-        myLangName,
-        translation.pill
-    );
+    handleLiteralRetranslationStreaming(translation, entry.id, literalUserMessage, literalModel, myLangName, translation.pill);
 }
 
 /**
- * Regenerates word definitions for a completed message.
- * @param {string} translationId - ID of the message
+ * Regenerates word definitions for a specific alternative (or shared input source).
+ * @param {string} translationId - Translation message id
+ * @param {string} entryId - Translation alternative id
  * @returns {Promise<void>}
  */
-async function regenerateWordDefinitions(translationId: string): Promise<void> {
+async function regenerateWordDefinitions(translationId: string, entryId: string): Promise<void> {
     const translation = allTranslations.find(function(t) { return t.id === translationId; });
-    if (!translation) {
-        return;
-    }
-    if (translation.pill !== 'input' && translation.pill !== 'output') {
-        return;
-    }
-
+    if (!translation || (translation.pill !== 'input' && translation.pill !== 'output')) return;
     const session = await loadSession(currentSessionId);
-    if (!session) {
-        console.error('[wordDefinitions] No session found');
-        return;
-    }
-    if (!config || !config.openRouterApiKey) {
-        console.error('[wordDefinitions] No API key');
-        return;
-    }
-
+    if (!session || !config || !config.openRouterApiKey) return;
     const wordDefModel = getWordDefModelToUse(session);
-    if (!wordDefModel) {
-        return;
-    }
-
+    if (!wordDefModel) return;
     ensureEntries(translation);
-    const entry = translation.entries[translation.activeEntryIndex ?? 0];
-    if (!entry) {
-        return;
-    }
-
+    const entry = translation.pill === 'input'
+        ? getSourceSectionsEntry(translation)
+        : getAlternativeById(translation, entryId);
+    if (!entry) return;
     const wordText = translation.pill === 'input' ? entry.source : entry.translation;
-    if (!wordText.trim()) {
-        return;
-    }
-
+    if (!wordText.trim()) return;
     const myLang = LANGUAGES.find(function(l) { return l.id === session.myLanguage; });
     const myLangName = myLang?.name ?? session.myLanguage ?? 'English';
-
+    const jobSessionId = currentSessionId;
+    const jobState: WordJobState = { entryId: entry.id, sessionId: jobSessionId };
+    wordJobs.set(entry.id, jobState);
     entry.wordPending = true;
     entry.wordDefinitions = undefined;
     entry.wordData = undefined;
     updateTranslationItem(translation);
-
     try {
-        console.log('[wordDefinitions] Starting word definitions with model:', wordDefModel);
-        const { xml: wordXml } = await fetchWordDefinitions(
-            wordDefModel,
-            getWordDefReasoningToUse(session),
-            wordText,
-            myLangName
-        );
+        const { xml: wordXml } = await fetchWordDefinitions(wordDefModel, getWordDefReasoningToUse(session), wordText, myLangName);
+        if (wordJobs.get(entry.id) !== jobState) return;
+        wordJobs.delete(entry.id);
         entry.wordDefinitions = wordXml;
         entry.wordData = parseWordDefinitions(wordXml);
         entry.wordPending = false;
-        syncTopLevelFromActive(translation);
-        await saveSessionTranslation(currentSessionId, translation);
+        syncTopLevelFromPrimary(translation);
+        await saveSessionTranslation(jobSessionId, translation);
         updateTranslationItem(translation);
     } catch (wordDefError) {
+        if (wordJobs.get(entry.id) !== jobState) return;
+        wordJobs.delete(entry.id);
         console.error('[wordDefinitions] Failed:', wordDefError);
         entry.wordPending = false;
         updateTranslationItem(translation);
@@ -3976,22 +4596,85 @@ async function regenerateWordDefinitions(translationId: string): Promise<void> {
 }
 
 /**
- * Regenerates all independently-sourced tab content for the active entry:
- * literal retranslation, word definitions, and interpretation.
- * @param {string} translationId - ID of the completed translation
+ * Starts dependent section work once for a translation alternative.
+ * @param {string} translationId - Translation message id
+ * @param {string} entryId - Translation alternative id
  * @returns {Promise<void>}
  */
-export async function regenerateIndependentSections(translationId: string): Promise<void> {
+async function startDependentSectionsForAlternative(translationId: string, entryId: string): Promise<void> {
     const translation = allTranslations.find(function(t) { return t.id === translationId; });
-    if (!translation) {
+    if (!translation || (translation.pill !== 'input' && translation.pill !== 'output')) return;
+    ensureEntries(translation);
+    const entry = getAlternativeById(translation, entryId);
+    if (!entry) return;
+    if (translation.pill === 'input') {
+        if (!entry.translation.trim()) return;
+        const key = translation.id + ':source';
+        if (autoSectionsStarted.has(key)) return;
+        autoSectionsStarted.add(key);
+        const sourceEntry = getSourceSectionsEntry(translation);
+        if (!sourceEntry) return;
+        if (!sourceEntry.literalRetranslation) void regenerateLiteralSection(translationId, sourceEntry.id);
+        if (!sourceEntry.wordData) void regenerateWordDefinitions(translationId, sourceEntry.id);
         return;
     }
+    if (!entry.translation.trim()) return;
+    const sectionsKey = entry.id + ':sections';
+    if (!autoSectionsStarted.has(sectionsKey)) {
+        autoSectionsStarted.add(sectionsKey);
+        void regenerateLiteralSection(translationId, entry.id);
+        void regenerateWordDefinitions(translationId, entry.id);
+    }
+    const interpKey = entry.id + ':interp';
+    if (entry.status === 'complete' && !autoSectionsStarted.has(interpKey) && entry.interpretations.length === 0) {
+        autoSectionsStarted.add(interpKey);
+        const session = await loadSession(currentSessionId);
+        const interpModel = getInterpretationModelToUse(session);
+        if (interpModel) {
+            await addInterpretationAlternative(translationId, entry.id, interpModel);
+        }
+    }
+}
 
-    await Promise.allSettled([
-        regenerateLiteralSection(translationId),
-        regenerateWordDefinitions(translationId),
-        regenerateInterpretation(translationId)
-    ]);
+/**
+ * Stops all generation for one translation alternative.
+ * @param {string} translationId - Translation message id
+ * @param {string} entryId - Translation alternative id
+ * @returns {void}
+ */
+export function stopAlternativeGeneration(translationId: string, entryId: string): void {
+    const translation = allTranslations.find(function(t) { return t.id === translationId; });
+    if (!translation) return;
+    ensureEntries(translation);
+    const entry = getAlternativeById(translation, entryId);
+    if (!entry) return;
+    cancelJobsForAlternative(entry.id, true);
+    let changed = false;
+    if (entry.status === 'pending' || entry.status === 'streaming') {
+        entry.status = 'error';
+        entry.error = 'Generation stopped';
+        changed = true;
+    }
+    if (entry.literalPending) {
+        entry.literalPending = false;
+        changed = true;
+    }
+    if (entry.wordPending) {
+        entry.wordPending = false;
+        changed = true;
+    }
+    for (const interpretation of entry.interpretations) {
+        if (interpretation.status === 'pending' || interpretation.status === 'streaming') {
+            interpretation.status = 'error';
+            interpretation.error = 'Generation stopped';
+            changed = true;
+        }
+    }
+    if (changed) {
+        syncTopLevelFromPrimary(translation);
+        updateTranslationItem(translation);
+        void saveSessionTranslation(currentSessionId, translation);
+    }
 }
 
 /**
@@ -4138,21 +4821,15 @@ function hideWordPopup(): void {
 }
 
 /**
- * Renders word-by-word content in the Words tab
- * Always clears and rebuilds the content
- * @param {HTMLElement} container - The words tab content element
- * @param {Translation} translation - The translation object
+ * Renders word-by-word content for one translation alternative.
+ * @param {HTMLElement} container - Element to render into
+ * @param {TranslationEntry} entry - Translation alternative whose word data to render
  * @returns {void}
  */
-function renderWordContent(container: HTMLElement, translation: Translation): void {
+function renderWordContent(container: HTMLElement, entry: TranslationEntry): void {
     container.innerHTML = '';
-
-    ensureEntries(translation);
-    const entry = translation.entries[translation.activeEntryIndex ?? 0];
-    const wordData = entry?.wordData ?? (translation as any).wordData;
-    const wordPending = entry?.wordPending ?? false;
-
-    if (wordPending) {
+    const wordData = entry.wordData;
+    if (entry.wordPending) {
         container.innerHTML = '<div class="spinner-border spinner-border-sm" role="status"></div><span style="margin-left: 0.5rem;">Loading word data...</span>';
         return;
     }
@@ -4160,20 +4837,14 @@ function renderWordContent(container: HTMLElement, translation: Translation): vo
         container.textContent = 'No word data available.';
         return;
     }
-
-    for (let i = 0; i < wordData.length; i++) {
-        const item = wordData[i];
-
+    for (let index = 0; index < wordData.length; index++) {
+        const item = wordData[index];
         if (item.type === 'word') {
             const span = document.createElement('span');
             span.className = 'translation-word';
             span.textContent = item.word;
-            span.addEventListener('mouseenter', function() {
-                showWordPopup(span, item);
-            });
-            span.addEventListener('mouseleave', function() {
-                hideWordPopup();
-            });
+            span.addEventListener('mouseenter', function(): void { showWordPopup(span, item); });
+            span.addEventListener('mouseleave', function(): void { hideWordPopup(); });
             container.appendChild(span);
         } else if (item.type === 'punct') {
             const span = document.createElement('span');
@@ -4190,51 +4861,65 @@ function renderWordContent(container: HTMLElement, translation: Translation): vo
 // ===== Streaming Display Functions =====
 
 /**
- * Sets up the streaming display structure inside the translation target element.
- * Creates a markdown-rendered area for completed paragraphs and a raw text span
- * for the current incomplete paragraph. Shows the stop button and hides interactive controls.
- * @param {TranslationDomRefs} refs - Captured DOM references
- * @param {Translation} translation - The translation being streamed
+ * Common streaming display elements shared by alternative columns and question items.
+ */
+interface StreamingElements {
+    targetEl: HTMLElement | null;
+    thinkingEl: HTMLElement | null;
+    thinkingContentEl: HTMLElement | null;
+    spinnerEl: HTMLElement | null;
+    stopButton: HTMLButtonElement | null;
+    regenerateButton: HTMLButtonElement | null;
+}
+
+/**
+ * Extracts streaming display elements from an alternative column's refs.
+ * @param {TranslationAlternativeRefs} refs - Alternative column refs
+ * @returns {StreamingElements} Streaming elements
+ */
+function getAlternativeStreamingElements(refs: TranslationAlternativeRefs): StreamingElements {
+    return {
+        targetEl: refs.targetEl,
+        thinkingEl: refs.thinkingEl,
+        thinkingContentEl: refs.thinkingContentEl,
+        spinnerEl: refs.spinnerEl,
+        stopButton: refs.stopBtn,
+        regenerateButton: refs.regenerateBtn
+    };
+}
+
+/**
+ * Extracts streaming display elements from a question item's refs.
+ * @param {TranslationDomRefs} refs - Item refs
+ * @returns {StreamingElements} Streaming elements
+ */
+function getItemStreamingElements(refs: TranslationDomRefs): StreamingElements {
+    return {
+        targetEl: refs.targetEl,
+        thinkingEl: refs.thinkingEl,
+        thinkingContentEl: refs.thinkingContentEl,
+        spinnerEl: refs.spinnerEl,
+        stopButton: refs.stopGenerationBtn,
+        regenerateButton: refs.regenerateAnswerBtn
+    };
+}
+
+/**
+ * Sets up the streaming display structure inside a target element.
+ * @param {StreamingElements} elements - Target elements
  * @returns {void}
  */
-function setupStreamingDisplay(refs: TranslationDomRefs, translation: Translation): void {
-    if (!refs.targetEl) return;
-
-    // Create streaming DOM structure
-    refs.targetEl.innerHTML =
-        '<div class="streaming-markdown"></div>' +
-        '<span class="streaming-raw"></span>';
-
-    // Show stop button, hide interactive buttons
-    if (refs.stopGenerationBtn) refs.stopGenerationBtn.style.display = 'inline-block';
-    if (refs.retryBtn) refs.retryBtn.style.display = 'none';
-    if (refs.regenerateTranslationBtn) refs.regenerateTranslationBtn.style.display = 'none';
-    if (refs.regenerateLiteralBtn) refs.regenerateLiteralBtn.style.display = 'none';
-    if (refs.regenerateWordsBtn) refs.regenerateWordsBtn.style.display = 'none';
-    if (refs.regenerateInterpretationBtn) refs.regenerateInterpretationBtn.style.display = 'none';
-    if (refs.regenerateAnswerBtn) refs.regenerateAnswerBtn.style.display = 'none';
-    if (refs.copyAnswerBtn) refs.copyAnswerBtn.style.display = 'none';
-    if (refs.saveAnswerBtn) refs.saveAnswerBtn.style.display = 'none';
-    if (refs.spinnerEl) refs.spinnerEl.style.display = 'block';
-    if (refs.errorEl) refs.errorEl.style.display = 'none';
-    if (refs.thinkingEl) refs.thinkingEl.style.display = 'none';
-
-    // Clear dependent sections from previous translations
-    if (refs.literalEl) refs.literalEl.textContent = 'Awaiting translation...';
-    if (refs.interpretationEl) paintInterpretationHtml(translation, refs, 'Awaiting translation...');
-    if (refs.wordsContent) refs.wordsContent.textContent = 'Awaiting translation...';
-
-    // Update char count for streaming state
-    const sourceLen = translation.entries?.[0]?.source?.length ?? 0;
-    if (refs.charCountEl) {
-        refs.charCountEl.textContent = `(${sourceLen}/—)`;
-    }
+function setupStreamingDisplay(elements: StreamingElements): void {
+    if (!elements.targetEl) return;
+    elements.targetEl.innerHTML = '<div class="streaming-markdown"></div><span class="streaming-raw"></span>';
+    if (elements.stopButton) elements.stopButton.style.display = 'inline-block';
+    if (elements.regenerateButton) elements.regenerateButton.style.display = 'none';
+    if (elements.spinnerEl) elements.spinnerEl.style.display = 'block';
+    if (elements.thinkingEl) elements.thinkingEl.style.display = 'none';
 }
 
 /**
  * Display model derived from the accumulated streaming text.
- * Computed on every chunk so stream state stays current, while the DOM writes are
- * deferred to a frame by paintStreamingContent.
  */
 interface StreamingDisplay {
     hasReasoning: boolean;
@@ -4245,27 +4930,17 @@ interface StreamingDisplay {
 
 /**
  * Derives the display model for the accumulated streaming text.
- * Updates the streaming state that other logic depends on (translationComplete)
- * so callers observe it immediately rather than at the next paint.
- * @param {StreamingState} streamingState - Current streaming state for this translation
+ * @param {StreamingState} streamingState - Current streaming state
  * @param {string} text - Accumulated main content text
- * @param {string} reasoning - Accumulated reasoning content text
- * @returns {StreamingDisplay} The display model to paint
+ * @param {string} reasoning - Accumulated reasoning text
+ * @returns {StreamingDisplay} Display model
  */
 function computeStreamingDisplay(streamingState: StreamingState, text: string, reasoning: string): StreamingDisplay {
     const hasText = text.length > 0;
-
-    // Extract only the TRANSLATION portion for display — explanation and nuances
-    // are excluded from the target area during streaming
-    const extracted = hasText
-        ? extractTranslationForDisplay(text)
-        : { displayText: '', isComplete: false };
-
-    // Mark translation complete once we've seen the closing tag
+    const extracted = hasText ? extractTranslationForDisplay(text) : { displayText: '', isComplete: false };
     if (extracted.isComplete) {
         streamingState.translationComplete = true;
     }
-
     return {
         hasReasoning: reasoning.length > 0,
         hasText: hasText,
@@ -4275,85 +4950,38 @@ function computeStreamingDisplay(streamingState: StreamingState, text: string, r
 }
 
 /**
- * Paints the streaming display with the latest accumulated text and reasoning content.
- * Shows reasoning (thinking) content while main text hasn't arrived yet.
- * Renders completed paragraphs as markdown, shows current paragraph as raw text.
- * Only the text within <translation> tags is displayed; explanation and nuances
- * content is excluded from the target area during streaming.
- * @param {TranslationDomRefs} refs - Captured DOM references
- * @param {StreamingState} streamingState - Current streaming state for this translation
- * @param {StreamingDisplay} display - Display model from computeStreamingDisplay
- * @param {string} reasoning - Accumulated reasoning content text
+ * Paints the latest streaming text and reasoning into the target elements.
+ * @param {StreamingElements} elements - Target elements
+ * @param {StreamingDisplay} display - Display model
+ * @param {string} reasoning - Accumulated reasoning text
  * @returns {void}
  */
-function paintStreamingContent(
-    refs: TranslationDomRefs,
-    streamingState: StreamingState,
-    display: StreamingDisplay,
-    reasoning: string
-): void {
-    // Hide spinner once any content starts arriving
-    if (refs.spinnerEl) {
-        refs.spinnerEl.style.display = (display.hasReasoning || display.hasText) ? 'none' : 'block';
+function paintStreamingContent(elements: StreamingElements, display: StreamingDisplay, reasoning: string): void {
+    if (elements.spinnerEl) {
+        elements.spinnerEl.style.display = (display.hasReasoning || display.hasText) ? 'none' : 'block';
     }
-
-    if (refs.thinkingEl) {
+    if (elements.thinkingEl) {
         if (display.hasReasoning && !display.hasText) {
-            refs.thinkingEl.style.display = '';
-            if (refs.thinkingContentEl) {
-                refs.thinkingContentEl.textContent = reasoning;
-            }
+            elements.thinkingEl.style.display = '';
+            if (elements.thinkingContentEl) elements.thinkingContentEl.textContent = reasoning;
         } else {
-            refs.thinkingEl.style.display = 'none';
+            elements.thinkingEl.style.display = 'none';
         }
     }
-
-    if (!display.hasText) return;
-
-    // Find the streaming structure inside target element
-    const markdownEl = refs.targetEl?.querySelector('.streaming-markdown') as HTMLElement | null;
-    const rawEl = refs.targetEl?.querySelector('.streaming-raw') as HTMLElement | null;
-    if (!markdownEl || !rawEl) return;
-
-    if (display.isComplete) {
-        markdownEl.innerHTML = renderMarkdown(normalizeForMarkdown(display.displayText));
-        rawEl.textContent = '';
-        streamingState.lastRenderedBreakIndex = display.displayText.length;
-    } else {
-        // Check if new paragraphs were completed since last render
-        const lastDoubleNewline = display.displayText.lastIndexOf('\n\n');
-
-        if (lastDoubleNewline !== -1 && lastDoubleNewline + 2 > streamingState.lastRenderedBreakIndex) {
-            const completedPart = display.displayText.substring(0, lastDoubleNewline + 2);
-            markdownEl.innerHTML = renderMarkdown(normalizeForMarkdown(completedPart));
-            streamingState.lastRenderedBreakIndex = lastDoubleNewline + 2;
-        }
-
-        // Show current incomplete paragraph as raw text
-        const remainingText = display.displayText.substring(streamingState.lastRenderedBreakIndex);
-        rawEl.textContent = remainingText;
-    }
+    if (!display.hasText || !elements.targetEl) return;
+    elements.targetEl.innerHTML = renderMarkdown(normalizeForMarkdown(display.displayText));
 }
 
 /**
- * Tears down the streaming display structure, clearing the target element for
- * the final rendered view. Hides the stop button and thinking element.
- * @param {TranslationDomRefs} refs - Captured DOM references
+ * Tears down the streaming display structure.
+ * @param {StreamingElements} elements - Target elements
  * @returns {void}
  */
-function teardownStreamingDisplay(refs: TranslationDomRefs): void {
-    if (refs.targetEl) {
-        refs.targetEl.innerHTML = '';
-    }
-    if (refs.stopGenerationBtn) {
-        refs.stopGenerationBtn.style.display = 'none';
-    }
-    if (refs.thinkingEl) {
-        refs.thinkingEl.style.display = 'none';
-    }
-    if (refs.spinnerEl) {
-        refs.spinnerEl.style.display = 'none';
-    }
+function teardownStreamingDisplay(elements: StreamingElements): void {
+    if (elements.targetEl) elements.targetEl.innerHTML = '';
+    if (elements.stopButton) elements.stopButton.style.display = 'none';
+    if (elements.thinkingEl) elements.thinkingEl.style.display = 'none';
+    if (elements.spinnerEl) elements.spinnerEl.style.display = 'none';
 }
 
 // ===== Translation Tag Helpers =====
@@ -4493,82 +5121,42 @@ function hideTagPopup(): void {
 // ===== Literal Retranslation Streaming =====
 
 /**
- * Sets up the streaming display for literal retranslation.
- * Clears the literal element, hides the regenerate button.
- * @param {TranslationDomRefs} refs - Captured DOM references
- * @returns {void}
- */
-function setupLiteralStreamingDisplay(refs: TranslationDomRefs): void {
-    if (!refs.literalEl) return;
-    refs.literalEl.textContent = '';
-    if (refs.regenerateLiteralBtn) refs.regenerateLiteralBtn.style.display = 'none';
-}
-
-/**
- * Updates the literal retranslation streaming display with new text.
- * Sets plain text content (no markdown) on the literal element.
- * @param {TranslationDomRefs} refs - Captured DOM references
- * @param {string} text - Accumulated literal text
- * @returns {void}
- */
-function updateLiteralStreamingContent(refs: TranslationDomRefs, text: string): void {
-    if (!refs.literalEl) return;
-    refs.literalEl.textContent = text;
-}
-
-/**
- * Tears down the literal streaming display.
- * Clears literal element (will be re-rendered by updateTranslationItem on completion).
- * @param {TranslationDomRefs} refs - Captured DOM references
- * @returns {void}
- */
-function teardownLiteralStreamingDisplay(refs: TranslationDomRefs): void {
-    if (refs.literalEl) {
-        refs.literalEl.textContent = '';
-    }
-}
-
-/**
- * Handles literal retranslation streaming.
- * Builds the prompt, calls streamSendChatMessage with no reasoning,
- * and updates the literal element during streaming.
- * On completion, saves the result to OPFS and calls updateTranslationItem.
- * @param {Translation} translation - The translation to produce literal for
- * @param {string} text - The text to literally retranslate
- * @param {string} model - Literal model ID
+ * Handles literal retranslation streaming for a specific alternative.
+ * @param {Translation} translation - Owning translation
+ * @param {string} entryId - Translation alternative id
+ * @param {string} text - Text to literally retranslate
+ * @param {string} model - Literal model id
  * @param {string} myLangName - Language name for prompt
  * @param {'input' | 'output'} mode - Translation mode
  * @returns {void}
  */
 function handleLiteralRetranslationStreaming(
     translation: Translation,
+    entryId: string,
     text: string,
     model: string,
     myLangName: string,
     mode: 'input' | 'output'
 ): void {
-    const refs = domRefsMap.get(translation);
-    if (!refs) {
-        console.warn('[handleLiteralRetranslationStreaming] No DOM refs for translation', translation.id);
-        return;
-    }
-
+    const entry = getAlternativeById(translation, entryId);
+    if (!entry) return;
+    cancelLiteralJob(entry.id);
     const literalPrompt = mode === 'input'
         ? LITERAL_RETRANSLATION_PROMPT
         : OUTPUT_LITERAL_RETRANSLATION_PROMPT;
     const literalSystemPrompt = literalPrompt.replace(/\[LANGUAGE\]/g, myLangName);
-
-    console.log('[handleLiteralRetranslationStreaming] Starting with model:', model);
-
-    const entry = translation.entries[translation.activeEntryIndex ?? 0];
-    if (!entry) return;
-
     entry.literalPending = true;
     entry.literalRetranslation = undefined;
-
-    setupLiteralStreamingDisplay(refs);
     updateTranslationItem(translation);
 
+    const jobSessionId = currentSessionId;
+    const streamState: LiteralStreamingState = {
+        abort: () => undefined,
+        entryId: entry.id,
+        sessionId: jobSessionId,
+        accumulatedText: ''
+    };
+    literalStreamingStateMap.set(entry.id, streamState);
     const abortHandle = streamSendChatMessage(
         config!.openRouterApiKey!,
         text,
@@ -4576,302 +5164,80 @@ function handleLiteralRetranslationStreaming(
         model,
         {
             onChunk: function(accumulatedText: string): void {
-                const streamState = literalStreamingStateMap.get(translation);
-                if (!streamState) return;
+                if (literalStreamingStateMap.get(entry.id) !== streamState) return;
                 streamState.accumulatedText = accumulatedText;
                 scheduleStreamRender(streamState, function(): void {
-                    if (literalStreamingStateMap.get(translation) !== streamState) return;
-                    updateLiteralStreamingContent(refs!, accumulatedText);
+                    if (literalStreamingStateMap.get(entry.id) !== streamState) return;
+                    const translationRefs = domRefsMap.get(translation);
+                    const body = translationRefs?.sectionBodies.get(entry.id);
+                    if (body) body.textContent = accumulatedText;
                 });
             },
-            onDone: function(fullText: string, fullReasoning: string, generationId: string | null, usage?: StreamUsage): void {
-                literalStreamingStateMap.delete(translation);
-
-                if (usage && entry) {
+            onDone: function(fullText: string, _fullReasoning: string, generationId: string | null, usage?: StreamUsage): void {
+                if (literalStreamingStateMap.get(entry.id) !== streamState) return;
+                literalStreamingStateMap.delete(entry.id);
+                cancelStreamRender(streamState);
+                if (usage) {
                     entry.usage = {
                         promptTokens: usage.prompt_tokens,
                         completionTokens: usage.completion_tokens,
                         totalTokens: usage.total_tokens
                     };
                 }
-                if (generationId && entry) {
-                    entry.generationId = generationId;
-                }
-
+                if (generationId) entry.generationId = generationId;
                 entry.literalRetranslation = fullText;
                 entry.literalPending = false;
-                syncTopLevelFromActive(translation);
-                saveSessionTranslation(currentSessionId, translation);
-                teardownLiteralStreamingDisplay(refs!);
+                syncTopLevelFromPrimary(translation);
+                void saveSessionTranslation(jobSessionId, translation);
                 updateTranslationItem(translation);
             },
             onError: function(error: Error): void {
-                literalStreamingStateMap.delete(translation);
+                if (literalStreamingStateMap.get(entry.id) !== streamState) return;
+                literalStreamingStateMap.delete(entry.id);
+                cancelStreamRender(streamState);
                 console.error('[handleLiteralRetranslationStreaming] Error:', error);
                 entry.literalPending = false;
-                teardownLiteralStreamingDisplay(refs!);
                 updateTranslationItem(translation);
             }
         },
         'none',
         config!.temperature
     );
-
-    literalStreamingStateMap.set(translation, {
-        abort: abortHandle.abort,
-        accumulatedText: ''
-    });
+    streamState.abort = abortHandle.abort;
 }
 
 /**
- * Aborts any running interpretation stream for a translation.
- * Cleans up pending state and hides the thinking element.
- * @param {Translation} translation - Translation whose interpretation to abort
- * @returns {void}
- */
-function abortExistingInterpretation(translation: Translation): void {
-    const abortFn = interpretationAbortMap.get(translation);
-    if (abortFn) {
-        abortFn();
-        interpretationAbortMap.delete(translation);
-    }
-    stopInterpretationStreaming(translation);
-    ensureEntries(translation);
-    const entry = translation.entries[translation.activeEntryIndex ?? 0];
-    if (entry) {
-        entry.interpretationPending = false;
-    }
-    const iRefs = domRefsMap.get(translation);
-    if (iRefs?.interpretationThinkingEl) {
-        iRefs.interpretationThinkingEl.style.display = 'none';
-    }
-}
-
-/**
- * Releases an interpretation stream's render-scheduler slot and render state.
- * Must run before the final interpretation is written, otherwise a render that
- * was still pending would repaint the pane with a partial transcript.
- * @param {Translation} translation - Translation whose interpretation stream to stop
- * @returns {void}
- */
-function stopInterpretationStreaming(translation: Translation): void {
-    const state = interpretationStreamingStateMap.get(translation);
-    if (state) {
-        cancelStreamRender(state);
-    }
-    interpretationStreamingStateMap.delete(translation);
-}
-
-/**
- * Begins tracking a new interpretation stream for a translation.
- * @param {Translation} translation - Translation whose interpretation is streaming
- * @returns {void}
- */
-function startInterpretationStreaming(translation: Translation): void {
-    stopInterpretationStreaming(translation);
-    interpretationStreamingStateMap.set(translation, {
-        accumulatedText: '',
-        renderedUpTo: 0,
-        hasPainted: false
-    });
-}
-
-/**
- * Paints the accumulated interpretation into the pane.
- * Completed paragraphs are rendered as markdown and only the trailing incomplete
- * paragraph is repainted as raw text, so the per-frame cost tracks the new text
- * rather than the whole transcript.
- * @param {Translation} translation - Translation whose interpretation is streaming
- * @returns {void}
- */
-function renderInterpretationStreaming(translation: Translation): void {
-    const state = interpretationStreamingStateMap.get(translation);
-    const refs = domRefsMap.get(translation);
-    if (!state || !refs?.interpretationMarkdownEl || !refs.interpretationRawEl) return;
-
-    const text = state.accumulatedText;
-    const lastDoubleNewline = text.lastIndexOf('\n\n');
-
-    if (lastDoubleNewline !== -1 && lastDoubleNewline + 2 > state.renderedUpTo) {
-        state.renderedUpTo = lastDoubleNewline + 2;
-        refs.interpretationMarkdownEl.innerHTML = renderMarkdown(text.substring(0, state.renderedUpTo));
-    } else if (!state.hasPainted) {
-        // Drop any placeholder left by the previous full render (the "Interpreting..."
-        // spinner) before the first streamed text appears.
-        refs.interpretationMarkdownEl.innerHTML = '';
-    }
-    state.hasPainted = true;
-
-    refs.interpretationRawEl.textContent = text.substring(state.renderedUpTo);
-}
-
-/** Placeholder shown in the interpretation pane while the interpretation streams. */
-const INTERPRETATION_SPINNER_HTML: string =
-    '<div class="spinner-border spinner-border-sm" role="status"></div>'
-    + '<span style="margin-left: 0.5rem;">Interpreting...</span>';
-
-/**
- * Replaces the whole interpretation pane with fully-rendered HTML.
- * Writes into the pane's markdown child rather than the pane itself, so the
- * streaming child elements captured at template-clone time stay attached.
- * Invalidates any in-flight stream's incremental boundary, so the next streamed
- * frame repaints the pane instead of assuming it still holds completed paragraphs.
- * @param {Translation} translation - Translation whose pane is being painted
- * @param {TranslationDomRefs} refs - Captured DOM references
- * @param {string} html - Sanitized HTML (or empty string) to show in the pane
- * @returns {void}
- */
-function paintInterpretationHtml(translation: Translation, refs: TranslationDomRefs, html: string): void {
-    if (refs.interpretationMarkdownEl) {
-        refs.interpretationMarkdownEl.innerHTML = html;
-    }
-    if (refs.interpretationRawEl) {
-        refs.interpretationRawEl.textContent = '';
-    }
-
-    const state = interpretationStreamingStateMap.get(translation);
-    if (state) {
-        state.renderedUpTo = 0;
-        state.hasPainted = false;
-    }
-}
-
-/**
- * Aborts an active streaming generation for a translation.
- * Also aborts any concurrent interpretation stream via abortExistingInterpretation.
- * Sets status to 'error' and cleans up DOM.
- * @param {Translation} translation - Translation whose stream to abort
- * @returns {void}
- */
-function abortExistingStream(translation: Translation): void {
-    const streamState = streamingStateMap.get(translation);
-    if (streamState) {
-        streamState.abort();
-        streamingStateMap.delete(translation);
-    }
-    abortExistingInterpretation(translation);
-    translation.status = 'error';
-    translation.error = 'Generation stopped';
-    const refs = domRefsMap.get(translation);
-    if (refs) {
-        teardownStreamingDisplay(refs);
-        updateTranslationItemContent(translation, refs);
-    }
-}
-
-/**
- * Stops generation for a translation by its ID.
- * Public entry point for the stop generation button.
+ * Stops generation for a question item by its ID.
  * @param {string} translationId - ID of the translation whose generation to stop
  * @returns {void}
  */
 function stopGeneration(translationId: string): void {
     const translation = allTranslations.find(function(t) { return t.id === translationId; });
     if (!translation) return;
-    abortExistingStream(translation);
-}
-
-/**
- * Runs background tasks after a structured translation stream completes.
- * Tasks: literal retranslation, word definitions, interpretation.
- * All use non-streaming API calls and save independently to OPFS.
- * @param {Translation} translation - The completed translation
- * @param {'input' | 'output'} mode - Translation mode
- * @param {string} sourceText - Original source text
- * @param {string} translationText - The resulting translation text
- * @returns {Promise<void>}
- */
-async function startBackgroundTasksAfterStreaming(
-    translation: Translation,
-    mode: 'input' | 'output',
-    sourceText: string,
-    translationText: string
-): Promise<void> {
-    const session = await loadSession(currentSessionId);
-    const myLang = LANGUAGES.find(function(l) { return l.id === session?.myLanguage; });
-    const myLangName = myLang?.name ?? session?.myLanguage ?? 'English';
-
-    /** @type {Promise<void>[]} */
-    const tasks: Promise<void>[] = [];
-
-    if (getLiteralModelToUse(session)) {
-        const literalUserMessage = mode === 'input'
-            ? sourceText
-            : translationText;
-        const literalModel = getLiteralModelToUse(session)!;
-        console.log('[translateLiteral] Starting literal retranslation streaming with model:', literalModel);
-        handleLiteralRetranslationStreaming(
-            translation,
-            literalUserMessage,
-            literalModel,
-            myLangName,
-            mode
-        );
+    ensureEntries(translation);
+    const entry = getPrimaryAlternative(translation);
+    if (!entry) return;
+    cancelJobsForAlternative(entry.id, true);
+    if (entry.status === 'pending' || entry.status === 'streaming') {
+        entry.status = 'error';
+        entry.error = 'Generation stopped';
     }
-
-    const wordDefModel = getWordDefModelToUse(session);
-    if (wordDefModel && translationText) {
-        translation.entries[0].wordPending = true;
-        tasks.push((async () => {
-            try {
-                console.log('[wordDefinitions] Starting word definitions with model:', wordDefModel);
-                const { xml: wordXml } = await fetchWordDefinitions(wordDefModel, getWordDefReasoningToUse(session), translationText, myLangName);
-                translation.entries[0].wordDefinitions = wordXml;
-
-                translation.entries[0].wordData = parseWordDefinitions(wordXml);
-                console.log('[wordDefinitions] Parsed', translation.entries[0].wordData.length, 'word items');
-                translation.entries[0].wordPending = false;
-                syncTopLevelFromActive(translation);
-                saveSessionTranslation(currentSessionId, translation);
-                updateTranslationItem(translation);
-            } catch (wordDefError) {
-                console.error('[wordDefinitions] Failed:', wordDefError);
-                translation.entries[0].wordPending = false;
-                updateTranslationItem(translation);
-            }
-        })());
+    syncTopLevelFromPrimary(translation);
+    const refs = domRefsMap.get(translation);
+    if (refs) {
+        if (translation.pill === 'question') {
+            teardownStreamingDisplay(getItemStreamingElements(refs));
+        }
+        updateTranslationItemContent(translation, refs);
     }
-
-    const interpModel = getInterpretationModelToUse(session);
-    if (mode === 'output' && interpModel) {
-        translation.entries[0].interpretationPending = true;
-        tasks.push((async () => {
-            try {
-                const message = await buildInterpretationMessage(translation);
-                console.log('[interpretation] Starting interpretation with model:', interpModel);
-                const { content: interpretationResult } = await sendChatMessage(
-                    config!.openRouterApiKey!,
-                    message,
-                    buildInterpretationSystemPrompt(session),
-                    interpModel,
-                    getInterpretationReasoningToUse(session),
-                    config!.temperature
-                );
-                translation.entries[0].interpretation = interpretationResult;
-
-                translation.entries[0].interpretationPending = false;
-                syncTopLevelFromActive(translation);
-                saveSessionTranslation(currentSessionId, translation);
-                updateTranslationItem(translation);
-            } catch (interpretationError) {
-                console.error('[interpretation] Failed:', interpretationError);
-                translation.entries[0].interpretationPending = false;
-                updateTranslationItem(translation);
-            }
-        })());
-    }
-
-    if (tasks.length > 0) {
-        Promise.all(tasks)
-            .then(() => updateTranslationItem(translation))
-            .catch(() => updateTranslationItem(translation));
-    }
+    void saveSessionTranslation(currentSessionId, translation);
 }
 
 /**
  * Options for customizing handleTranslateStreaming behavior.
- * @property {number} oldTimestampToDelete - If set, renames timestamp and deletes the old OPFS file after save (for retry/regenerate)
- * @property {boolean} skipBackgroundTasks - If true, skips literal retranslation, word definitions, and interpretation after completion
+ * @property {number} oldTimestampToDelete - If set, renames timestamp and deletes the old OPFS file after save
+ * @property {boolean} skipBackgroundTasks - If true, skips literal, words, and interpretation after completion
+ * @property {boolean} clearDraftsOnDone - If true, clears composer drafts on completion
  */
 interface TranslateStreamingOptions {
     oldTimestampToDelete?: number;
@@ -4880,37 +5246,35 @@ interface TranslateStreamingOptions {
 }
 
 /**
- * Structured translation using streaming: creates the streaming display, calls the
- * streaming API, and handles incremental content updates and completion.
- * Supports optional customization for retry/regenerate paths via options.
- * @param {Translation} translation - The translation object (already added to allTranslations)
+ * Streams one translation alternative and updates its column and saved data.
+ * @param {Translation} translation - Owning translation
+ * @param {string} entryId - Target alternative id
  * @param {'input' | 'output'} mode - Translation mode
  * @param {string} systemPrompt - System prompt
  * @param {string} effectiveModel - Model ID to use
  * @param {string} reasoningLevel - Reasoning effort level
- * @param {TranslateStreamingOptions} options - Optional customization
+ * @param {TranslateStreamingOptions} [options] - Optional behavior overrides
  * @returns {Promise<void>}
  */
 async function handleTranslateStreaming(
     translation: Translation,
+    entryId: string,
     mode: 'input' | 'output',
     systemPrompt: string,
     effectiveModel: string,
     reasoningLevel: string,
     options?: TranslateStreamingOptions
 ): Promise<void> {
-    const refs = domRefsMap.get(translation);
-    if (!refs) {
-        console.warn('[handleTranslateStreaming] No DOM refs for translation', translation.id);
+    const startSessionId = currentSessionId;
+    const entry = getAlternativeById(translation, entryId);
+    const altRefs = alternativeRefsMap.get(entryId);
+    if (!entry || !altRefs) {
+        console.warn('[handleTranslateStreaming] Missing entry or DOM refs', translation.id, entryId);
         return;
     }
-
-    // Build user message with background, history, and instructions
-    const activeEntry = translation.entries[translation.activeEntryIndex ?? 0];
-    if (!activeEntry) return;
-    const sourceText = activeEntry.source;
-
-    const session = await loadSession(currentSessionId);
+    const elements = getAlternativeStreamingElements(altRefs);
+    const sourceText = entry.source;
+    const session = await loadSession(startSessionId);
     const myLang = LANGUAGES.find(function(l) { return l.id === session?.myLanguage; });
     const myLangName = myLang?.name ?? session?.myLanguage ?? 'English';
     const theirLang = LANGUAGES.find(function(l) { return l.id === session?.theirLanguage; });
@@ -4920,229 +5284,33 @@ async function handleTranslateStreaming(
     if (mode === 'input') {
         instructions = INPUT_INSTRUCTIONS.replace(/\[LANGUAGE\]/g, myLangName);
     } else {
-        const intent = activeEntry?.intent ?? '';
+        const intent = entry.intent ?? '';
         const translationInstructions = session?.translationInstructions ?? '';
         const langInstructionsKey = 'langInstructions_' + (session?.theirLanguage ?? '');
         const langInstructions = await getPreference(langInstructionsKey);
-        const langInstructionsBlock = langInstructions
-            ? `General ${theirLangName} translation notes:\n${langInstructions}\n\n`
-            : '';
+        const langInstructionsBlock = langInstructions ? `General ${theirLangName} translation notes:\n${langInstructions}\n\n` : '';
         const translationInstructionsBlock = (translationInstructions || langInstructions)
             ? `The following are instructions on how the translation should be styled and presented:\n<translationinstructions>${langInstructionsBlock}${translationInstructions}</translationinstructions>`
             : '';
-        const intentBlock = intent
-            ? `The following is guidance on the intent of the text to be translated:\n<intent>${intent}</intent>`
-            : '';
+        const intentBlock = intent ? `The following is guidance on the intent of the text to be translated:\n<intent>${intent}</intent>` : '';
         instructions = OUTPUT_INSTRUCTIONS.replace(/\[TRANSLATION_INSTRUCTIONS_BLOCK\]/g, translationInstructionsBlock);
         instructions = instructions.replace(/\[INTENT_BLOCK\]/g, intentBlock);
         instructions = instructions.replace(/\[LANGUAGE\]/g, myLangName);
         instructions = instructions.replace(/\[TARGET_LANGUAGE\]/g, theirLangName);
         instructions = instructions.replace(/\[TAG_INSTRUCTIONS_BLOCK\]/g, buildTagInstructionsBlock(session?.translationTags, sourceText));
     }
-
     const userMessage = await buildUserMessage(mode, sourceText, instructions, translation.replyTo, session?.translationTags ?? []);
 
-    // Set up streaming display
-    setupStreamingDisplay(refs, translation);
-
-    // Start streaming
-    const abortHandle = streamTranslateStructured(
-        config!.openRouterApiKey!,
-        userMessage,
-        systemPrompt,
-        effectiveModel,
-        {
-            onChunk: function(text: string, reasoning: string): void {
-                const streamState = streamingStateMap.get(translation);
-                if (!streamState) return;
-                streamState.accumulatedText = text;
-                streamState.accumulatedReasoning = reasoning;
-                const display = computeStreamingDisplay(streamState, text, reasoning);
-                scheduleStreamRender(streamState, function(): void {
-                    if (streamingStateMap.get(translation) !== streamState) return;
-                    paintStreamingContent(refs!, streamState, display, reasoning);
-                });
-
-                // Fallback: if </translation> is missing but next section has started
-                if (!streamState.translationComplete) {
-                    const openIdx = text.indexOf('<translation>');
-                    const explanationIdx = text.indexOf('<explanation>');
-                    const nuancesIdx = text.indexOf('<nuances>');
-                    if (openIdx !== -1 && ((explanationIdx > openIdx) || (nuancesIdx > openIdx))) {
-                        streamState.translationComplete = true;
-                    }
-                }
-
-                // Once translation is complete (either way), start dependent sections immediately
-                if (streamState.translationComplete && !streamState.backgroundTasksTriggered) {
-                    streamState.backgroundTasksTriggered = true;
-                    const result = extractStructuredResult(text);
-                    if (result.translation && /\S/.test(result.translation)) {
-                        const activeEntry = translation.entries[translation.activeEntryIndex ?? 0];
-                        if (activeEntry) {
-                            if (mode === 'output' && session?.translationTags && session.translationTags.length > 0) {
-                                activeEntry.translation = stripTranslationTags(result.translation, session.translationTags);
-                            } else {
-                                activeEntry.translation = result.translation;
-                            }
-                        }
-                        if (!options?.skipBackgroundTasks) {
-                            regenerateIndependentSections(translation.id);
-                        }
-                    }
-                }
-
-                // Detect when explanation or nuances sections finish
-                if (!streamState.sectionsComplete && (text.includes('</explanation>') || text.includes('</nuances>'))) {
-                    streamState.sectionsComplete = true;
-                }
-
-                // Save to OPFS at each milestone
-                const shouldSave = (streamState.translationComplete && !(streamState.milestoneSaved & 1))
-                    || (streamState.sectionsComplete && !(streamState.milestoneSaved & 2));
-
-                if (shouldSave) {
-                    const partialResult = extractStructuredResult(text);
-                    const activeEntry = translation.entries[translation.activeEntryIndex ?? 0];
-                    if (activeEntry) {
-                        if (partialResult.translation) {
-                            if (mode === 'output' && session?.translationTags && session.translationTags.length > 0) {
-                                activeEntry.translation = stripTranslationTags(partialResult.translation, session.translationTags);
-                            } else {
-                                activeEntry.translation = partialResult.translation;
-                            }
-                        }
-                        if (partialResult.explanation) activeEntry.explanation = partialResult.explanation;
-                        if (partialResult.nuances) activeEntry.nuances = partialResult.nuances;
-                    }
-                    syncTopLevelFromActive(translation);
-
-                    let milestoneBit = 0;
-                    if (streamState.translationComplete) milestoneBit |= 1;
-                    if (streamState.sectionsComplete) milestoneBit |= 2;
-                    streamState.milestoneSaved = milestoneBit;
-
-                    saveSessionTranslation(currentSessionId, translation);
-                }
-            },
-            onDone: function(fullText: string, fullReasoning: string, generationId: string | null, usage?: StreamUsage): void {
-                const streamState = streamingStateMap.get(translation);
-                const backgroundTasksAlreadyTriggered = streamState?.backgroundTasksTriggered ?? false;
-                streamingStateMap.delete(translation);
-
-                const activeEntry = translation.entries[translation.activeEntryIndex ?? 0];
-
-                // Populate token usage from streaming response (avoids generation info API call)
-                if (usage && activeEntry) {
-                    activeEntry.usage = {
-                        promptTokens: usage.prompt_tokens,
-                        completionTokens: usage.completion_tokens,
-                        totalTokens: usage.total_tokens
-                    };
-                    activeEntry.generationId = generationId ?? undefined;
-                } else if (generationId && activeEntry) {
-                    activeEntry.generationId = generationId;
-                }
-
-                // Handle empty response
-                if (!fullText || !/\S/.test(fullText)) {
-                    console.log('[handleTranslateStreaming] API returned empty - model:', effectiveModel, 'text:', sourceText.substring(0, 100));
-                    translation.status = 'error';
-                    translation.error = 'Translation returned empty content. Try again.';
-                    teardownStreamingDisplay(refs!);
-                    syncTopLevelFromActive(translation);
-                    saveSessionTranslation(currentSessionId, translation);
-                    updateTranslationItemContent(translation, refs!);
-                    refreshBalance();
-                    return;
-                }
-
-                // Parse XML tags from the complete response
-                const result = extractStructuredResult(fullText);
-
-                // Strip translation tags from output (output mode only)
-                if (mode === 'output' && session?.translationTags && session.translationTags.length > 0) {
-                    result.translation = stripTranslationTags(result.translation, session.translationTags);
-                }
-
-                // Handle empty translation content
-                if (!result.translation || !/\S/.test(result.translation)) {
-                    console.log('[handleTranslateStreaming] Empty translation tag - model:', effectiveModel);
-                    translation.status = 'error';
-                    translation.error = 'Translation returned empty content. Try again.';
-                    teardownStreamingDisplay(refs!);
-                    syncTopLevelFromActive(translation);
-                    saveSessionTranslation(currentSessionId, translation);
-                    updateTranslationItemContent(translation, refs!);
-                    refreshBalance();
-                    return;
-                }
-
-                // Populate the active entry with parsed results
-                if (activeEntry) {
-                    activeEntry.translation = result.translation;
-                    activeEntry.explanation = result.explanation;
-                    activeEntry.nuances = result.nuances;
-                    activeEntry.model = effectiveModel;
-                    activeEntry.modelName = getModelName(effectiveModel);
-                }
-                translation.status = 'complete';
-                syncTopLevelFromActive(translation);
-
-                // Handle optional timestamp rename (for retry/regenerate)
-                const oldTs = options?.oldTimestampToDelete;
-                if (oldTs) {
-                    translation.timestamp = Date.now();
-                }
-
-                // Save to OPFS
-                saveSessionTranslation(currentSessionId, translation);
-
-                if (options?.clearDraftsOnDone) {
-                    clearDrafts();
-                }
-
-                // Delete old timestamp if renaming
-                if (oldTs) {
-                    (async () => {
-                        try {
-                            await deleteSessionTranslation(currentSessionId, oldTs);
-                        } catch (e) {
-                            console.error('[handleTranslateStreaming] Error deleting old timestamp:', e);
-                        }
-                    })();
-                }
-
-                // Tear down streaming and show final result
-                teardownStreamingDisplay(refs!);
-                updateTranslationItemContent(translation, refs!);
-
-                // Refresh balance
-                refreshBalance();
-
-                // Trigger dependent API calls (literal retranslation, word definitions, interpretation)
-                // Skip if already triggered early from onChunk when </translation> was detected
-                if (!options?.skipBackgroundTasks && !backgroundTasksAlreadyTriggered) {
-                    regenerateIndependentSections(translation.id);
-                }
-            },
-            onError: function(error: Error): void {
-                streamingStateMap.delete(translation);
-                console.error('[handleTranslateStreaming] Error:', error);
-                translation.status = 'error';
-                translation.error = error.message;
-                teardownStreamingDisplay(refs!);
-                updateTranslationItemContent(translation, refs!);
-                refreshBalance();
-            }
-        },
-        reasoningLevel,
-        config!.temperature
-    );
-
-    // Store streaming state for management (abort, pause-as-needed tracking)
-    streamingStateMap.set(translation, {
-        abort: abortHandle.abort,
+    if (startSessionId !== currentSessionId || !allTranslations.includes(translation) || getAlternativeById(translation, entryId) !== entry) {
+        return;
+    }
+    setupStreamingDisplay(elements);
+    if (altRefs.errorEl) altRefs.errorEl.style.display = 'none';
+    const jobSessionId = startSessionId;
+    const streamState: StreamingState = {
+        abort: () => undefined,
+        entryId: entry.id,
+        sessionId: jobSessionId,
         accumulatedText: '',
         accumulatedReasoning: '',
         lastRenderedBreakIndex: 0,
@@ -5150,16 +5318,155 @@ async function handleTranslateStreaming(
         sectionsComplete: false,
         milestoneSaved: 0,
         backgroundTasksTriggered: false
-    });
+    };
+    streamingStateMap.set(entry.id, streamState);
+
+    const abortHandle = streamTranslateStructured(
+        config!.openRouterApiKey!,
+        userMessage,
+        systemPrompt,
+        effectiveModel,
+        {
+            onChunk: function(text: string, reasoning: string): void {
+                if (streamingStateMap.get(entry.id) !== streamState) return;
+                streamState.accumulatedText = text;
+                streamState.accumulatedReasoning = reasoning;
+                const display = computeStreamingDisplay(streamState, text, reasoning);
+                scheduleStreamRender(streamState, function(): void {
+                    if (streamingStateMap.get(entry.id) !== streamState) return;
+                    paintStreamingContent(elements, display, reasoning);
+                });
+
+                if (!streamState.translationComplete) {
+                    const openIdx = text.indexOf('<translation>');
+                    const explanationIdx = text.indexOf('<explanation>');
+                    const nuancesIdx = text.indexOf('<nuances>');
+                    if (openIdx !== -1 && (explanationIdx > openIdx || nuancesIdx > openIdx)) {
+                        streamState.translationComplete = true;
+                    }
+                }
+
+                if (streamState.translationComplete && !streamState.backgroundTasksTriggered) {
+                    streamState.backgroundTasksTriggered = true;
+                    const result = extractStructuredResult(text);
+                    if (result.translation && /\S/.test(result.translation)) {
+                        entry.translation = (mode === 'output' && session?.translationTags && session.translationTags.length > 0)
+                            ? stripTranslationTags(result.translation, session.translationTags)
+                            : result.translation;
+                        if (!options?.skipBackgroundTasks) {
+                            void startDependentSectionsForAlternative(translation.id, entry.id);
+                        }
+                    }
+                }
+
+                if (!streamState.sectionsComplete && (text.includes('</explanation>') || text.includes('</nuances>'))) {
+                    streamState.sectionsComplete = true;
+                }
+                const shouldSave = (streamState.translationComplete && !(streamState.milestoneSaved & 1))
+                    || (streamState.sectionsComplete && !(streamState.milestoneSaved & 2));
+                if (shouldSave) {
+                    const partialResult = extractStructuredResult(text);
+                    if (partialResult.translation) {
+                        entry.translation = (mode === 'output' && session?.translationTags && session.translationTags.length > 0)
+                            ? stripTranslationTags(partialResult.translation, session.translationTags)
+                            : partialResult.translation;
+                    }
+                    if (partialResult.explanation) entry.explanation = partialResult.explanation;
+                    if (partialResult.nuances) entry.nuances = partialResult.nuances;
+                    let milestoneBit = 0;
+                    if (streamState.translationComplete) milestoneBit |= 1;
+                    if (streamState.sectionsComplete) milestoneBit |= 2;
+                    streamState.milestoneSaved = milestoneBit;
+                    syncTopLevelFromPrimary(translation);
+                    void saveSessionTranslation(jobSessionId, translation);
+                }
+            },
+            onDone: function(fullText: string, _fullReasoning: string, generationId: string | null, usage?: StreamUsage): void {
+                if (streamingStateMap.get(entry.id) !== streamState) return;
+                streamingStateMap.delete(entry.id);
+                cancelStreamRender(streamState);
+                if (usage) {
+                    entry.usage = {
+                        promptTokens: usage.prompt_tokens,
+                        completionTokens: usage.completion_tokens,
+                        totalTokens: usage.total_tokens
+                    };
+                    entry.generationId = generationId ?? undefined;
+                } else if (generationId) {
+                    entry.generationId = generationId;
+                }
+                const failEmpty = function(message: string): void {
+                    entry.status = 'error';
+                    entry.error = message;
+                    teardownStreamingDisplay(elements);
+                    syncTopLevelFromPrimary(translation);
+                    void saveSessionTranslation(jobSessionId, translation);
+                    updateTranslationItem(translation);
+                    void refreshBalance();
+                };
+                if (!fullText || !/\S/.test(fullText)) {
+                    failEmpty('Translation returned empty content. Try again.');
+                    return;
+                }
+                const result = extractStructuredResult(fullText);
+                if (mode === 'output' && session?.translationTags && session.translationTags.length > 0) {
+                    result.translation = stripTranslationTags(result.translation, session.translationTags);
+                }
+                if (!result.translation || !/\S/.test(result.translation)) {
+                    failEmpty('Translation returned empty content. Try again.');
+                    return;
+                }
+                entry.translation = result.translation;
+                entry.explanation = result.explanation;
+                entry.nuances = result.nuances;
+                entry.model = effectiveModel;
+                entry.modelName = getModelName(effectiveModel);
+                entry.status = 'complete';
+                entry.error = null;
+                const oldTs = options?.oldTimestampToDelete;
+                if (oldTs) translation.timestamp = Date.now();
+                syncTopLevelFromPrimary(translation);
+                void saveSessionTranslation(jobSessionId, translation).then(function(): void {
+                    if (!oldTs) return;
+                    deleteSessionTranslation(jobSessionId, oldTs).catch(function(e: unknown): void {
+                        console.error('[handleTranslateStreaming] Error deleting old timestamp:', e);
+                    });
+                });
+                if (options?.clearDraftsOnDone) void clearDrafts();
+                teardownStreamingDisplay(elements);
+                updateTranslationItem(translation);
+                void refreshBalance();
+                if (!options?.skipBackgroundTasks) {
+                    void startDependentSectionsForAlternative(translation.id, entry.id);
+                }
+            },
+            onError: function(error: Error): void {
+                if (streamingStateMap.get(entry.id) !== streamState) return;
+                streamingStateMap.delete(entry.id);
+                cancelStreamRender(streamState);
+                console.error('[handleTranslateStreaming] Error:', error);
+                entry.status = 'error';
+                entry.error = error.message;
+                teardownStreamingDisplay(elements);
+                syncTopLevelFromPrimary(translation);
+                void saveSessionTranslation(jobSessionId, translation);
+                updateTranslationItem(translation);
+                void refreshBalance();
+            }
+        },
+        reasoningLevel,
+        config!.temperature
+    );
+    streamState.abort = abortHandle.abort;
 }
 
 /**
- * Question answering using streaming: creates the streaming display, calls the
- * streaming API, and handles incremental content updates and completion.
+ * Streams a question answer into the single-entry question item.
  * @param {Translation} translation - The question translation object
- * @param {string} userMessage - The formatted user message
+ * @param {string} userMessage - Formatted user message
  * @param {string} effectiveModel - Model ID to use
  * @param {string} reasoningLevel - Reasoning effort level
+ * @param {boolean} [clearDraftsOnDone] - Whether to clear composer drafts on completion
  * @returns {Promise<void>}
  */
 async function handleQuestionStreaming(
@@ -5170,83 +5477,15 @@ async function handleQuestionStreaming(
     clearDraftsOnDone?: boolean
 ): Promise<void> {
     const refs = domRefsMap.get(translation);
-    if (!refs) {
-        console.warn('[handleQuestionStreaming] No DOM refs for translation', translation.id);
-        return;
-    }
-
-    // Set up streaming display
-    setupStreamingDisplay(refs, translation);
-
-    // Start streaming
-    const abortHandle = streamSendChatMessage(
-        config!.openRouterApiKey!,
-        userMessage,
-        QUESTION_SYSTEM_PROMPT,
-        effectiveModel,
-        {
-            onChunk: function(text: string, reasoning: string): void {
-                const streamState = streamingStateMap.get(translation);
-                if (!streamState) return;
-                streamState.accumulatedText = text;
-                streamState.accumulatedReasoning = reasoning;
-                const display = computeStreamingDisplay(streamState, text, reasoning);
-                scheduleStreamRender(streamState, function(): void {
-                    if (streamingStateMap.get(translation) !== streamState) return;
-                    paintStreamingContent(refs!, streamState, display, reasoning);
-                });
-            },
-            onDone: function(fullText: string, fullReasoning: string, generationId: string | null, usage?: StreamUsage): void {
-                streamingStateMap.delete(translation);
-
-                const qEntry = translation.entries[0];
-                if (usage && qEntry) {
-                    qEntry.usage = {
-                        promptTokens: usage.prompt_tokens,
-                        completionTokens: usage.completion_tokens,
-                        totalTokens: usage.total_tokens
-                    };
-                }
-                if (generationId && qEntry) {
-                    qEntry.generationId = generationId;
-                }
-
-                translation.entries[0].translation = fullText;
-
-                if (!fullText || !/\S/.test(fullText)) {
-                    console.log('[handleQuestionStreaming] API returned empty answer');
-                    translation.status = 'error';
-                    translation.error = 'Question answer returned empty. Try again.';
-                } else {
-                    translation.status = 'complete';
-                }
-
-                teardownStreamingDisplay(refs!);
-                syncTopLevelFromActive(translation);
-                saveSessionTranslation(currentSessionId, translation);
-                if (clearDraftsOnDone) {
-                    clearDrafts();
-                }
-                updateTranslationItemContent(translation, refs!);
-                refreshBalance();
-            },
-            onError: function(error: Error): void {
-                streamingStateMap.delete(translation);
-                console.error('[handleQuestionStreaming] Error:', error);
-                translation.status = 'error';
-                translation.error = error.message;
-                teardownStreamingDisplay(refs!);
-                updateTranslationItemContent(translation, refs!);
-                refreshBalance();
-            }
-        },
-        reasoningLevel,
-        config!.questionTemperature
-    );
-
-    // Store streaming state
-    streamingStateMap.set(translation, {
-        abort: abortHandle.abort,
+    const entry = getPrimaryAlternative(translation);
+    if (!refs || !entry) return;
+    const elements = getItemStreamingElements(refs);
+    setupStreamingDisplay(elements);
+    const jobSessionId = currentSessionId;
+    const streamState: StreamingState = {
+        abort: () => undefined,
+        entryId: entry.id,
+        sessionId: jobSessionId,
         accumulatedText: '',
         accumulatedReasoning: '',
         lastRenderedBreakIndex: 0,
@@ -5254,7 +5493,69 @@ async function handleQuestionStreaming(
         sectionsComplete: false,
         milestoneSaved: 0,
         backgroundTasksTriggered: false
-    });
+    };
+    streamingStateMap.set(entry.id, streamState);
+    const abortHandle = streamSendChatMessage(
+        config!.openRouterApiKey!,
+        userMessage,
+        QUESTION_SYSTEM_PROMPT,
+        effectiveModel,
+        {
+            onChunk: function(text: string, reasoning: string): void {
+                if (streamingStateMap.get(entry.id) !== streamState) return;
+                streamState.accumulatedText = text;
+                streamState.accumulatedReasoning = reasoning;
+                const display = computeStreamingDisplay(streamState, text, reasoning);
+                scheduleStreamRender(streamState, function(): void {
+                    if (streamingStateMap.get(entry.id) !== streamState) return;
+                    paintStreamingContent(elements, display, reasoning);
+                });
+            },
+            onDone: function(fullText: string, _fullReasoning: string, generationId: string | null, usage?: StreamUsage): void {
+                if (streamingStateMap.get(entry.id) !== streamState) return;
+                streamingStateMap.delete(entry.id);
+                cancelStreamRender(streamState);
+                if (usage) {
+                    entry.usage = {
+                        promptTokens: usage.prompt_tokens,
+                        completionTokens: usage.completion_tokens,
+                        totalTokens: usage.total_tokens
+                    };
+                }
+                if (generationId) entry.generationId = generationId;
+                entry.translation = fullText;
+                if (!fullText || !/\S/.test(fullText)) {
+                    entry.status = 'error';
+                    entry.error = 'Question answer returned empty. Try again.';
+                } else {
+                    entry.status = 'complete';
+                    entry.error = null;
+                }
+                teardownStreamingDisplay(elements);
+                syncTopLevelFromPrimary(translation);
+                void saveSessionTranslation(jobSessionId, translation);
+                if (clearDraftsOnDone) void clearDrafts();
+                updateTranslationItem(translation);
+                void refreshBalance();
+            },
+            onError: function(error: Error): void {
+                if (streamingStateMap.get(entry.id) !== streamState) return;
+                streamingStateMap.delete(entry.id);
+                cancelStreamRender(streamState);
+                console.error('[handleQuestionStreaming] Error:', error);
+                entry.status = 'error';
+                entry.error = error.message;
+                teardownStreamingDisplay(elements);
+                syncTopLevelFromPrimary(translation);
+                void saveSessionTranslation(jobSessionId, translation);
+                updateTranslationItem(translation);
+                void refreshBalance();
+            }
+        },
+        reasoningLevel,
+        config!.questionTemperature
+    );
+    streamState.abort = abortHandle.abort;
 }
 
 /**
@@ -5394,172 +5695,151 @@ export async function appendTranslationFromSync(timestamp: number): Promise<void
 type QuickQuestionKind = 'draft' | 'sourceMessage' | 'translation' | 'contextNote';
 
 /**
- * Appends a question/answer pair to a quick question history container.
+ * Captured references for one question/answer history item.
+ */
+interface QuickQuestionHistoryItemRefs {
+    item: HTMLElement;
+    questionEl: HTMLElement | null;
+    answerEl: HTMLElement;
+    modelEl: HTMLElement | null;
+}
+
+/**
+ * Appends a question/answer pair to a quick-question or follow-up history.
  * @param {HTMLElement} historyEl - Container to append to
- * @param {string} question - The user's question text
+ * @param {string} question - User's question text
  * @param {boolean} isStreaming - Whether the answer is still loading
- * @returns {HTMLElement | null} The answer element for streaming updates, or null
+ * @param {string} [modelName] - Resolved model display name for the subtle indicator
+ * @returns {QuickQuestionHistoryItemRefs | null} Captured item refs, or null when template missing
  */
 function appendQuickQuestionHistoryItem(
     historyEl: HTMLElement,
     question: string,
-    isStreaming: boolean
-): HTMLElement | null {
+    isStreaming: boolean,
+    modelName: string = ''
+): QuickQuestionHistoryItemRefs | null {
     const template = document.getElementById('quick-question-history-item-template') as HTMLTemplateElement | null;
     if (!template) return null;
     const itemClone = template.content.cloneNode(true) as DocumentFragment;
     const item = itemClone.firstElementChild as HTMLElement;
     const questionEl = item.querySelector('.quick-question-q') as HTMLElement | null;
     const answerEl = item.querySelector('.quick-question-a') as HTMLElement | null;
+    const modelEl = item.querySelector('.quick-question-model') as HTMLElement | null;
+    if (!answerEl) return null;
     if (questionEl) questionEl.textContent = question;
-    if (answerEl) {
-        if (isStreaming) {
-            answerEl.innerHTML = '<div class="spinner-border spinner-border-sm" role="status"></div><span class="ms-2">Thinking...</span>';
+    if (isStreaming) {
+        answerEl.innerHTML = '<div class="spinner-border spinner-border-sm" role="status"></div><span class="ms-2">Thinking...</span>';
+    } else {
+        answerEl.innerHTML = '';
+    }
+    if (modelEl) {
+        if (modelName) {
+            modelEl.textContent = getModelShortName(modelName);
+            modelEl.title = modelName;
         } else {
-            answerEl.innerHTML = '';
+            modelEl.textContent = '';
         }
     }
     historyEl.appendChild(itemClone);
-    return answerEl;
+    return { item, questionEl, answerEl, modelEl };
 }
 
 /**
- * Clears the inline interpretation follow-up, aborting any answer still streaming.
- * @param {Translation} translation - Translation whose follow-up is being reset
- * @param {TranslationDomRefs} [refs] - Captured DOM references, if the caller has them
+ * Updates the subtle model indicator on a history item with the resolved model.
+ * @param {QuickQuestionHistoryItemRefs | null} refs - History item refs
+ * @param {string} modelId - Effective model id
  * @returns {void}
  */
-function resetInterpretationFollowup(translation: Translation, refs?: TranslationDomRefs): void {
-    const abortFn = interpretationFollowupAbortMap.get(translation);
-    if (abortFn) {
-        abortFn();
-        interpretationFollowupAbortMap.delete(translation);
-    }
-
-    const followupRefs = refs ?? domRefsMap.get(translation);
-    if (!followupRefs) return;
-
-    if (followupRefs.interpretationFollowupHistoryEl) {
-        followupRefs.interpretationFollowupHistoryEl.innerHTML = '';
-    }
-    if (followupRefs.interpretationFollowupThinkingEl) {
-        followupRefs.interpretationFollowupThinkingEl.style.display = 'none';
-    }
-    if (followupRefs.interpretationFollowupThinkingContentEl) {
-        followupRefs.interpretationFollowupThinkingContentEl.textContent = '';
-    }
-    if (followupRefs.interpretationFollowupInputEl) {
-        followupRefs.interpretationFollowupInputEl.value = '';
-        followupRefs.interpretationFollowupInputEl.disabled = false;
-    }
-    if (followupRefs.interpretationFollowupAskBtn) {
-        followupRefs.interpretationFollowupAskBtn.disabled = false;
-    }
+function setHistoryItemModel(refs: QuickQuestionHistoryItemRefs | null, modelId: string): void {
+    if (!refs?.modelEl) return;
+    const fullName = getModelName(modelId);
+    refs.modelEl.textContent = getModelShortName(fullName);
+    refs.modelEl.title = fullName;
 }
 
 /**
- * Shows the inline interpretation follow-up only while a completed interpretation exists.
- * Hides and clears it whenever the interpretation is missing or being regenerated.
- * @param {Translation} translation - Translation whose follow-up is being updated
- * @param {TranslationDomRefs} refs - Captured DOM references
- * @param {string | undefined} entryInterpretation - Current interpretation text
- * @param {boolean} entryInterpretationPending - Whether an interpretation is being generated
- * @returns {void}
- */
-function updateInterpretationFollowupContent(
-    translation: Translation,
-    refs: TranslationDomRefs,
-    entryInterpretation: string | undefined,
-    entryInterpretationPending: boolean
-): void {
-    if (!refs.interpretationFollowupEl) return;
-
-    const isAvailable = Boolean(entryInterpretation) && !entryInterpretationPending;
-    refs.interpretationFollowupEl.style.display = isAvailable ? '' : 'none';
-
-    if (!isAvailable) {
-        resetInterpretationFollowup(translation, refs);
-    }
-}
-
-/**
- * Asks a follow-up question about an interpretation and streams the answer inline.
- * The answer is ephemeral: it is never saved and disappears when the item re-renders.
- * @param {Translation} translation - Translation whose interpretation is being discussed
- * @param {string} questionText - The user's question
- * @param {Array<{question: string, answer: string}>} previousQA - Earlier Q&A in this chain
+ * Asks a follow-up question about one interpretation alternative and streams the answer inline.
+ * @param {string} translationId - Translation message id
+ * @param {string} entryId - Translation alternative id
+ * @param {string} interpretationId - Interpretation alternative id
+ * @param {string} questionText - User's question
+ * @param {string | null} selectedModelId - Per-question model override, or null for Default LLM
  * @returns {Promise<void>}
  */
 async function askInterpretationFollowup(
-    translation: Translation,
+    translationId: string,
+    entryId: string,
+    interpretationId: string,
     questionText: string,
-    previousQA: Array<{question: string, answer: string}>
+    selectedModelId: string | null
 ): Promise<void> {
-    const refs = domRefsMap.get(translation);
-    const historyEl = refs?.interpretationFollowupHistoryEl;
-    const thinkingEl = refs?.interpretationFollowupThinkingEl;
-    const thinkingContentEl = refs?.interpretationFollowupThinkingContentEl;
-    const followupInput = refs?.interpretationFollowupInputEl;
-    const askBtn = refs?.interpretationFollowupAskBtn;
-    if (!historyEl || !followupInput) return;
+    const translation = allTranslations.find(function(t) { return t.id === translationId; });
+    if (!translation) return;
+    ensureEntries(translation);
+    const entry = getAlternativeById(translation, entryId);
+    const interpretation = entry ? getInterpretationById(entry, interpretationId) : undefined;
+    const refs = interpretationRefsMap.get(interpretationId);
+    if (!entry || !interpretation || !refs || !refs.historyEl || !refs.inputEl) return;
+    if (interpretationFollowupJobs.has(interpretationId)) return;
+    if (interpretation.status !== 'complete' || !interpretation.text.trim()) return;
 
-    const inputEl: HTMLTextAreaElement = followupInput;
+    const startSessionId = currentSessionId;
+    const thread = getOrCreateFollowupThread(interpretationId);
+    const historyRefs = appendQuickQuestionHistoryItem(refs.historyEl, questionText, true);
+    refs.inputEl.value = '';
+    if (refs.followupThinkingEl) refs.followupThinkingEl.style.display = 'none';
+    if (refs.followupThinkingContentEl) refs.followupThinkingContentEl.textContent = '';
 
-    if (thinkingEl) {
-        thinkingEl.style.display = 'none';
-    }
-    if (thinkingContentEl) {
-        thinkingContentEl.textContent = '';
-    }
+    const setBusy = function(busy: boolean): void {
+        if (refs.inputEl) refs.inputEl.disabled = busy;
+        if (refs.askBtn) refs.askBtn.disabled = busy;
+        if (refs.modelSelect) refs.modelSelect.disabled = busy;
+    };
+    setBusy(true);
 
-    const answerEl = appendQuickQuestionHistoryItem(historyEl, questionText, true);
-    inputEl.value = '';
-    inputEl.disabled = true;
-    if (askBtn) askBtn.disabled = true;
-
-    /**
-     * Shows a setup or request error in the answer slot and re-enables the input.
-     * @param {string} message - Error message to display
-     * @returns {void}
-     */
-    function showFollowupError(message: string): void {
-        if (thinkingEl) {
-            thinkingEl.style.display = 'none';
+    const showError = function(message: string): void {
+        if (refs.followupThinkingEl) refs.followupThinkingEl.style.display = 'none';
+        if (historyRefs) {
+            cancelStreamRender(historyRefs.answerEl);
+            historyRefs.answerEl.innerHTML = '<span class="text-danger">' + message + '</span>';
         }
-        if (answerEl) {
-            cancelStreamRender(answerEl);
-            answerEl.innerHTML = '<span class="text-danger">' + message + '</span>';
-        }
-        inputEl.disabled = false;
-        if (askBtn) askBtn.disabled = false;
-    }
+        setBusy(false);
+    };
 
     try {
-        const interpretationText = translation.entries?.[translation.activeEntryIndex ?? 0]?.interpretation ?? '';
-        if (!interpretationText) {
-            showFollowupError('No interpretation to ask about.');
-            return;
-        }
         if (!config || !config.openRouterApiKey) {
-            showFollowupError('No API key configured.');
+            showError('No API key configured.');
             return;
         }
-
-        const session = await loadSession(currentSessionId);
-        const effectiveModel = getQuickQuestionModelToUse(session);
+        const session = await loadSession(startSessionId);
+        if (startSessionId !== currentSessionId || interpretationRefsMap.get(interpretationId) !== refs) {
+            return;
+        }
+        const effectiveModel = resolveQuickQuestionModel(session, selectedModelId);
         if (!effectiveModel) {
-            showFollowupError('No model configured for quick questions.');
+            showError('No model configured for quick questions.');
             return;
         }
-
+        setHistoryItemModel(historyRefs, effectiveModel);
         const userMessage = await buildInterpretationFollowupMessage(
             translation,
-            interpretationText,
-            previousQA,
+            entry,
+            interpretation.text,
+            thread.previousQA,
             questionText
         );
+        if (startSessionId !== currentSessionId || interpretationRefsMap.get(interpretationId) !== refs) {
+            return;
+        }
         const systemPrompt = buildInterpretationSystemPrompt(session, INTERPRETATION_FOLLOWUP_PROMPT);
-
+        const jobSessionId = startSessionId;
+        const job: FollowupStreamingState = {
+            abort: () => undefined,
+            entryId: entryId,
+            interpretationId: interpretationId,
+            sessionId: jobSessionId
+        };
+        interpretationFollowupJobs.set(interpretationId, job);
         const abortHandle = streamSendChatMessage(
             config.openRouterApiKey,
             userMessage,
@@ -5567,76 +5847,72 @@ async function askInterpretationFollowup(
             effectiveModel,
             {
                 onChunk: function(text: string, reasoning: string): void {
-                    const hasReasoning = reasoning.length > 0;
-                    const hasText = text.length > 0;
-                    if (hasReasoning && !hasText) {
-                        if (thinkingEl && thinkingContentEl) {
-                            thinkingContentEl.textContent = reasoning;
-                            thinkingEl.style.display = '';
-                            thinkingEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                    if (interpretationFollowupJobs.get(interpretationId) !== job) return;
+                    if (reasoning && !text) {
+                        if (refs.followupThinkingEl && refs.followupThinkingContentEl) {
+                            refs.followupThinkingContentEl.textContent = reasoning;
+                            refs.followupThinkingEl.style.display = '';
                         }
-                    } else if (hasText) {
-                        if (thinkingEl) {
-                            thinkingEl.style.display = 'none';
+                    } else if (text) {
+                        if (refs.followupThinkingEl) refs.followupThinkingEl.style.display = 'none';
+                        if (historyRefs && historyRefs.answerEl.isConnected) {
+                            scheduleStreamRender(historyRefs.answerEl, function(): void {
+                                if (interpretationFollowupJobs.get(interpretationId) !== job) return;
+                                historyRefs.answerEl.innerHTML = renderMarkdown(text);
+                            });
                         }
-                        const targetEl = answerEl;
-                        if (!targetEl || !targetEl.isConnected) return;
-                        scheduleStreamRender(targetEl, function(): void {
-                            targetEl.innerHTML = renderMarkdown(text);
-                        });
                     }
                 },
                 onDone: function(fullText: string): void {
-                    interpretationFollowupAbortMap.delete(translation);
-                    if (thinkingEl) {
-                        thinkingEl.style.display = 'none';
+                    if (interpretationFollowupJobs.get(interpretationId) !== job) return;
+                    interpretationFollowupJobs.delete(interpretationId);
+                    if (refs.followupThinkingEl) refs.followupThinkingEl.style.display = 'none';
+                    if (historyRefs) {
+                        cancelStreamRender(historyRefs.answerEl);
+                        if (historyRefs.answerEl.isConnected) historyRefs.answerEl.innerHTML = renderMarkdown(fullText);
                     }
-                    const targetEl = answerEl;
-                    if (targetEl && targetEl.isConnected) {
-                        cancelStreamRender(targetEl);
-                        targetEl.innerHTML = renderMarkdown(fullText);
+                    thread.previousQA.push({
+                        question: questionText,
+                        answer: fullText,
+                        model: effectiveModel,
+                        modelName: getModelName(effectiveModel)
+                    });
+                    setBusy(false);
+                    const latestTranslation = allTranslations.find(function(t) { return t.id === translationId; });
+                    if (latestTranslation && interpretationRefsMap.get(interpretationId) !== refs) {
+                        updateTranslationItemContent(latestTranslation);
                     }
-                    previousQA.push({ question: questionText, answer: fullText });
-                    inputEl.disabled = false;
-                    if (askBtn) askBtn.disabled = false;
                 },
                 onError: function(error: Error): void {
-                    interpretationFollowupAbortMap.delete(translation);
-                    if (thinkingEl) {
-                        thinkingEl.style.display = 'none';
+                    if (interpretationFollowupJobs.get(interpretationId) !== job) return;
+                    interpretationFollowupJobs.delete(interpretationId);
+                    if (refs.followupThinkingEl) refs.followupThinkingEl.style.display = 'none';
+                    if (historyRefs) {
+                        cancelStreamRender(historyRefs.answerEl);
+                        historyRefs.answerEl.innerHTML = '<span class="text-danger">Error: ' + error.message + '</span>';
                     }
-                    const targetEl = answerEl;
-                    if (targetEl && targetEl.isConnected) {
-                        cancelStreamRender(targetEl);
-                        targetEl.innerHTML = '<span class="text-danger">Error: ' + error.message + '</span>';
-                    }
-                    inputEl.disabled = false;
-                    if (askBtn) askBtn.disabled = false;
+                    setBusy(false);
                 }
             },
             getQuickQuestionReasoningToUse(session),
             config.questionTemperature
         );
-
-        interpretationFollowupAbortMap.set(translation, abortHandle.abort);
+        job.abort = abortHandle.abort;
     } catch (error) {
-        showFollowupError((error as Error).message);
+        showError((error as Error).message);
     }
 }
 
-    /**
-     * Shows a quick question modal for asking about a draft or message.
-     * Manages the ephemeral Q&A lifecycle. Supports follow-up questions within the same
-     * dialog session. Nothing is persisted when the modal is closed.
-     * Accepts optional options for context (sourceText, intentText, translationText),
-     * a systemPrompt override, and the kind of context being asked about.
-     * The first question asked about the text being composed (draft or translation) is
-     * cached in memory so the next modal open pre-fills it. Follow-up questions in the
-     * same chain do NOT update the cache, and questions about received messages or notes
-     * are never cached.
-     * @param {{ kind?: QuickQuestionKind; sourceText?: string; intentText?: string; systemPrompt?: string; placeholderQuestion?: string; prefillQuestion?: string; translationText?: string }} [options] - Context and prompt overrides
-     * @returns {void}
-     */
+/**
+ * Shows a quick-question modal for asking about a draft or message.
+ * Accepts optional options for context (sourceText, intentText, translationText),
+ * a systemPrompt override, and the kind of context being asked about.
+ * The first question asked about the text being composed (draft or translation) is
+ * cached in memory so the next modal open pre-fills it. Follow-up questions in the
+ * same chain do NOT update the cache.
+ * @param {{ kind?: QuickQuestionKind; sourceText?: string; intentText?: string; systemPrompt?: string; placeholderQuestion?: string; prefillQuestion?: string; translationText?: string; replyTo?: ReplyReference }} [options] - Context and prompt overrides
+ * @returns {void}
+ */
 function showQuickQuestionModal(options?: {
     kind?: QuickQuestionKind;
     sourceText?: string;
@@ -5657,27 +5933,39 @@ function showQuickQuestionModal(options?: {
     document.body.appendChild(clone);
 
     const questionInput = modalEl.querySelector('#quick-question-input') as HTMLTextAreaElement | null;
+    const modelSelect = modalEl.querySelector('#quick-question-model-select') as HTMLSelectElement | null;
     const submitBtn = modalEl.querySelector('#quick-question-submit-btn') as HTMLButtonElement | null;
     const cancelBtn = modalEl.querySelector('#quick-question-cancel-btn') as HTMLButtonElement | null;
     const thinkingEl = modalEl.querySelector('.translation-thinking') as HTMLElement | null;
     const thinkingContentEl = modalEl.querySelector('.thinking-content') as HTMLElement | null;
     const historyEl = modalEl.querySelector('.quick-question-history') as HTMLElement | null;
-
-    if (options?.placeholderQuestion && questionInput) {
-        questionInput.placeholder = options.placeholderQuestion;
+    if (modelSelect) {
+        populateQuestionModelSelect(modelSelect, null);
+        activeQuickQuestionModelSelect = modelSelect;
     }
-
-    if (options?.prefillQuestion && questionInput) {
-        questionInput.value = options.prefillQuestion;
-    }
+    if (options?.placeholderQuestion && questionInput) questionInput.placeholder = options.placeholderQuestion;
+    if (options?.prefillQuestion && questionInput) questionInput.value = options.prefillQuestion;
 
     const modal = new Modal(modalEl);
-
     let abortQuickQuestion: (() => void) | null = null;
-    let dialogHistory: Array<{question: string; answer: string}> = [];
-    let currentAnswerEl: HTMLElement | null = null;
-
+    let dialogHistory: QuickQuestionHistoryEntry[] = [];
+    let currentItemRefs: QuickQuestionHistoryItemRefs | null = null;
     let cleanedUp = false;
+
+    function setBusy(busy: boolean): void {
+        if (submitBtn) submitBtn.disabled = busy;
+        if (questionInput) questionInput.disabled = busy;
+        if (modelSelect) modelSelect.disabled = busy;
+    }
+
+    function showErrorInCurrentAnswer(message: string): void {
+        if (currentItemRefs) {
+            cancelStreamRender(currentItemRefs.answerEl);
+            currentItemRefs.answerEl.innerHTML = '<span class="text-danger">' + message + '</span>';
+        }
+        currentItemRefs = null;
+        setBusy(false);
+    }
 
     function cleanup(): void {
         if (cleanedUp) return;
@@ -5686,63 +5974,31 @@ function showQuickQuestionModal(options?: {
             abortQuickQuestion();
             abortQuickQuestion = null;
         }
+        if (activeQuickQuestionModelSelect === modelSelect) activeQuickQuestionModelSelect = null;
         modalEl.removeEventListener('hidden.bs.modal', cleanup);
-        if (modalEl.isConnected) {
-            modalEl.remove();
-        }
+        if (modalEl.isConnected) modalEl.remove();
         quickQuestionModalOpen = false;
-    }
-
-    /**
-     * Adds a Q&A pair to the history area. When isStreaming is true, the
-     * answer slot shows a spinner and the returned element is used for
-     * streaming updates.
-     * @param {string} question - The user's question text
-     * @param {boolean} isStreaming - Whether the answer is still loading
-     * @returns {HTMLElement | null} The answer element for streaming, or null
-     */
-    function addHistoryItem(question: string, isStreaming: boolean): HTMLElement | null {
-        if (!historyEl) return null;
-        return appendQuickQuestionHistoryItem(historyEl, question, isStreaming);
-    }
-
-    /**
-     * Shows an error in the currently streaming answer element.
-     * @param {string} message - The error message to display
-     * @returns {void}
-     */
-    function showErrorInCurrentAnswer(message: string): void {
-        if (currentAnswerEl) {
-            currentAnswerEl.innerHTML = '<span class="text-danger">' + message + '</span>';
-        }
-        currentAnswerEl = null;
     }
 
     let hasAutoScrolledThisAnswer = false;
 
     if (submitBtn) {
-        submitBtn.addEventListener('click', async function() {
+        submitBtn.addEventListener('click', async function(): Promise<void> {
             hasAutoScrolledThisAnswer = false;
             const question = questionInput?.value.trim() || questionInput?.placeholder || "How's this?";
             const kind: QuickQuestionKind = options?.kind ?? 'draft';
+            const selectedModelId = modelSelect?.value || null;
 
-            // Remember the first question asked about the text being composed so the
-            // next open can pre-fill it. Received messages, notes, and interpretation
-            // follow-ups are never remembered.
             if (dialogHistory.length === 0 && kind === 'translation') {
                 cachedTranslationQuickQuestion = question;
             } else if (dialogHistory.length === 0 && kind === 'draft') {
                 cachedDraftQuickQuestion = question;
             }
 
-            if (submitBtn) submitBtn.disabled = true;
-            if (questionInput) questionInput.disabled = true;
+            setBusy(true);
             if (thinkingEl) thinkingEl.style.display = 'none';
+            currentItemRefs = historyEl ? appendQuickQuestionHistoryItem(historyEl, question, true) : null;
 
-            currentAnswerEl = addHistoryItem(question, true);
-
-            // The kind is explicit because a context note also carries sourceText,
-            // so "which option fields are present" is no longer a reliable signal.
             const isTranslationQuestion = kind === 'translation';
             const isMessageQuestion = kind === 'sourceMessage' || kind === 'contextNote';
             const sourceText = (isMessageQuestion || isTranslationQuestion)
@@ -5759,25 +6015,19 @@ function showQuickQuestionModal(options?: {
 
             if (!config || !config.openRouterApiKey) {
                 showErrorInCurrentAnswer('No API key configured.');
-                if (submitBtn) submitBtn.disabled = false;
-                if (questionInput) questionInput.disabled = false;
                 return;
             }
-
             const session = await loadSession(currentSessionId);
             const myLang = LANGUAGES.find(function(l) { return l.id === session?.myLanguage; });
             const myLangName = myLang?.name ?? session?.myLanguage ?? 'English';
             const theirLang = LANGUAGES.find(function(l) { return l.id === session?.theirLanguage; });
             const theirLangName = theirLang?.name ?? session?.theirLanguage ?? 'Foreign';
-
-            const effectiveModel = getQuickQuestionModelToUse(session);
+            const effectiveModel = resolveQuickQuestionModel(session, selectedModelId);
             if (!effectiveModel) {
                 showErrorInCurrentAnswer('No model configured for quick questions.');
-                if (submitBtn) submitBtn.disabled = false;
-                if (questionInput) questionInput.disabled = false;
                 return;
             }
-
+            setHistoryItemModel(currentItemRefs, effectiveModel);
             const reasoningLevel = getQuickQuestionReasoningToUse(session);
             const translationInstructions = session?.translationInstructions ?? '';
             const translationTags = session?.translationTags;
@@ -5814,14 +6064,14 @@ function showQuickQuestionModal(options?: {
                                 thinkingContentEl.textContent = reasoning;
                                 thinkingEl.style.display = '';
                             }
-                            if (currentAnswerEl) currentAnswerEl.innerHTML = '';
+                            if (currentItemRefs) currentItemRefs.answerEl.innerHTML = '';
                             if (!hasAutoScrolledThisAnswer && dialogHistory.length > 0) {
                                 hasAutoScrolledThisAnswer = true;
                                 submitBtn?.scrollIntoView({ behavior: 'smooth', block: 'end' });
                             }
                         } else if (hasText) {
                             if (thinkingEl) thinkingEl.style.display = 'none';
-                            const answerEl = currentAnswerEl;
+                            const answerEl = currentItemRefs?.answerEl;
                             if (answerEl) {
                                 scheduleStreamRender(answerEl, function(): void {
                                     answerEl.innerHTML = renderMarkdown(text);
@@ -5829,59 +6079,54 @@ function showQuickQuestionModal(options?: {
                             }
                         }
                     },
-                    onDone: function(fullText: string, fullReasoning: string, generationId: string | null, usage?: StreamUsage): void {
+                    onDone: function(fullText: string): void {
                         abortQuickQuestion = null;
                         if (thinkingEl) thinkingEl.style.display = 'none';
-                        if (currentAnswerEl) {
-                            cancelStreamRender(currentAnswerEl);
-                            currentAnswerEl.innerHTML = renderMarkdown(fullText);
+                        if (currentItemRefs) {
+                            cancelStreamRender(currentItemRefs.answerEl);
+                            currentItemRefs.answerEl.innerHTML = renderMarkdown(fullText);
                         }
-                        dialogHistory.push({question, answer: fullText});
-                        currentAnswerEl = null;
-                        if (submitBtn) {
-                            submitBtn.textContent = 'Ask another';
-                            submitBtn.disabled = false;
-                        }
+                        dialogHistory.push({
+                            question,
+                            answer: fullText,
+                            model: effectiveModel,
+                            modelName: getModelName(effectiveModel)
+                        });
+                        currentItemRefs = null;
+                        if (submitBtn) submitBtn.textContent = 'Ask another';
+                        setBusy(false);
                         if (questionInput) {
-                            questionInput.disabled = false;
                             questionInput.value = '';
-                            questionInput.placeholder = "Elaborate?";
+                            questionInput.placeholder = 'Elaborate?';
                         }
                     },
                     onError: function(error: Error): void {
                         abortQuickQuestion = null;
                         if (thinkingEl) thinkingEl.style.display = 'none';
                         console.error('[quickQuestion] Error:', error);
-                        if (currentAnswerEl) {
-                            cancelStreamRender(currentAnswerEl);
-                            currentAnswerEl.innerHTML = '<span class="text-danger">Error: ' + error.message + '</span>';
+                        if (currentItemRefs) {
+                            cancelStreamRender(currentItemRefs.answerEl);
+                            currentItemRefs.answerEl.innerHTML = '<span class="text-danger">Error: ' + error.message + '</span>';
                         }
-                        currentAnswerEl = null;
-                        if (submitBtn) {
-                            submitBtn.textContent = 'Ask';
-                            submitBtn.disabled = false;
-                        }
-                        if (questionInput) {
-                            questionInput.disabled = false;
-                        }
+                        currentItemRefs = null;
+                        if (submitBtn) submitBtn.textContent = 'Ask';
+                        setBusy(false);
                     }
                 },
                 reasoningLevel,
                 config.questionTemperature
             );
-
             abortQuickQuestion = abortHandle.abort;
         });
     }
 
     if (cancelBtn) {
-        cancelBtn.addEventListener('click', function() {
+        cancelBtn.addEventListener('click', function(): void {
             if (!modalEl.isConnected) return;
             modal.hide();
         });
     }
 
     modalEl.addEventListener('hidden.bs.modal', cleanup);
-
     modal.show();
 }

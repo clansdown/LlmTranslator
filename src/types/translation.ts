@@ -55,8 +55,40 @@ export interface TokenUsage {
 }
 
 /**
- * A single translation result entry.
+ * Generation lifecycle status for a translation or interpretation alternative.
+ */
+export type GenerationStatus = 'pending' | 'streaming' | 'complete' | 'error';
+
+/**
+ * One interpretation of a specific translation alternative.
+ * @property {string} id - Stable id of this interpretation alternative
+ * @property {string} model - Model ID used for this interpretation
+ * @property {string} modelName - Display name of the model
+ * @property {string} text - Rendered interpretation markdown
+ * @property {string} reasoning - Reasoning content while generating
+ * @property {GenerationStatus} status - Generation lifecycle status
+ * @property {string | null} error - Failure message when status is error
+ * @property {string} generationId - OpenRouter generation ID for info lookup
+ * @property {TokenUsage} usage - Token usage from the API call
+ * @property {number} cost - Cost of the API call in USD
+ */
+export interface InterpretationAlternative {
+    id: string;
+    model: string;
+    modelName: string;
+    text: string;
+    reasoning: string;
+    status: GenerationStatus;
+    error: string | null;
+    generationId?: string;
+    usage?: TokenUsage;
+    cost?: number;
+}
+
+/**
+ * A single translation alternative (one model run) for a message.
  * Multiple entries represent retranslations of the same source text (different models, edits, etc.).
+ * @property {string} id - Stable id of this translation alternative
  * @property {string} source - Source text for this entry (may differ after retranslateFromEdit)
  * @property {string} intent - Intent text for this entry
  * @property {string} model - Model ID used
@@ -73,13 +105,15 @@ export interface TokenUsage {
  * @property {string} wordDefinitions - Raw XML word definitions
  * @property {TranslationWordItem[]} wordData - Parsed word items
  * @property {boolean} wordPending - True while word definitions are loading
- * @property {string} interpretation - How the listener understands the message
- * @property {boolean} interpretationPending - True while interpretation is in progress
+ * @property {GenerationStatus} status - Generation lifecycle status
+ * @property {string | null} error - Failure message when status is error
+ * @property {InterpretationAlternative[]} interpretations - Interpretations of this translation
  * @property {string} generationId - OpenRouter generation ID for info lookup
  * @property {TokenUsage} usage - Token usage from the API call
  * @property {number} cost - Cost of the API call in USD
  */
 export interface TranslationEntry {
+    id: string;
     source: string;
     intent: string;
     model: string;
@@ -96,11 +130,26 @@ export interface TranslationEntry {
     wordDefinitions?: string;
     wordData?: TranslationWordItem[];
     wordPending?: boolean;
-    interpretation?: string;
-    interpretationPending?: boolean;
+    status: GenerationStatus;
+    error: string | null;
+    interpretations: InterpretationAlternative[];
     generationId?: string;
     usage?: TokenUsage;
     cost?: number;
+}
+
+/**
+ * One question/answer pair in an ephemeral quick-question or interpretation follow-up thread.
+ * @property {string} question - User's question text
+ * @property {string} answer - Answer text
+ * @property {string} model - Effective model ID that produced the answer
+ * @property {string} modelName - Display name of the effective model
+ */
+export interface QuickQuestionHistoryEntry {
+    question: string;
+    answer: string;
+    model: string;
+    modelName: string;
 }
 
 /**
@@ -139,8 +188,8 @@ export interface TextReplyReference {
 export type ReplyReference = MessageReplyReference | TextReplyReference;
 
 /**
- * @property {TranslationEntry[]} entries - All translation entries for this item (newer field)
- * @property {number} activeEntryIndex - Which entry is currently displayed (defaults to 0)
+ * @property {TranslationEntry[]} entries - Translation alternatives for this item
+ * @property {number} activeEntryIndex - Legacy field kept only for saved-data compatibility; normalized to 0 and ignored by new logic
  * @property {ReplyReference} [replyTo] - The earlier message this message replies to
  */
 export interface Translation {

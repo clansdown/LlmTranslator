@@ -193,6 +193,48 @@
         .translation-word:hover {
             background-color: var(--bs-info-border-subtle);
         }
+        .translation-alternatives-container {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 0.75rem;
+            align-items: start;
+        }
+        .translation-alternative {
+            border: 1px solid var(--bs-border-color);
+            border-radius: 0.375rem;
+            padding: 0.5rem;
+            min-width: 0;
+        }
+        .translation-section-columns {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+            gap: 0.75rem;
+            align-items: start;
+        }
+        .translation-section-column {
+            min-width: 0;
+        }
+        .interpretation-alternatives-container {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+            gap: 0.75rem;
+            align-items: start;
+        }
+        .interpretation-alternative {
+            min-width: 0;
+        }
+        .quick-question-model-row select {
+            width: auto;
+            max-width: 100%;
+        }
+        .quick-question-model {
+            opacity: 0.85;
+        }
+        .archived-sessions-list {
+            display: flex;
+            flex-direction: column;
+            gap: 0.5rem;
+        }
         .word-popup {
             overflow-wrap: anywhere;
         }
@@ -378,6 +420,12 @@
                 <div class="col-auto">
                     <button type="button" class="btn btn-outline-secondary btn-sm" id="new-session-btn" title="New conversation">+</button>
                 </div>
+                <div class="col-auto">
+                    <button type="button" class="btn btn-outline-secondary btn-sm" id="archive-session-btn" title="Archive conversation">Archive</button>
+                </div>
+                <div class="col-auto">
+                    <button type="button" class="btn btn-outline-secondary btn-sm" id="archived-sessions-btn" title="View archived conversations">Archived</button>
+                </div>
                 <div class="col">
                     <select class="form-select form-select-sm" id="session-selector" aria-label="Conversation selection">
                     </select>
@@ -397,6 +445,11 @@
                     <span class="balance-display" id="balance-display" title="OpenRouter balance">--</span>
                 </div>
 
+            </div>
+            <div class="d-flex align-items-center gap-2 px-2 pb-2 small" id="session-archived-banner" style="display: none;">
+                <span class="badge text-bg-secondary">Archived</span>
+                <span class="text-truncate" id="archived-session-name"></span>
+                <button type="button" class="btn btn-sm btn-outline-secondary ms-auto" id="restore-session-btn">Restore</button>
             </div>
         </div>
 
@@ -514,8 +567,6 @@
                     <span class="translation-char-count"></span>
                 </div>
                 <div class="col text-end">
-                    <span class="ms-2 translation-model-name"></span>
-                    <button type="button" class="btn btn-sm btn-outline-danger stop-generation-btn ms-2" style="display: none;" title="Stop generation">⏹</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary delete-translation-btn ms-2" title="Delete message">✕</button>
                 </div>
             </div>
@@ -550,110 +601,37 @@
                             aria-label="Reply to…" title="Reply to…">↩</button>
                 </div>
             </div>
-            <div class="translation-thinking" style="display: none;">
-                <div class="thinking-content"></div>
-            </div>
-            <div class="retranslation-tabs px-3 py-1" style="border-top: 1px solid var(--bs-border-color); border-bottom: 1px solid var(--bs-border-color);"></div>
-            <div class="row px-3">
-                <div class="col text-justify p-2">
-                    <div class="translation-target"></div>
-                    <div class="translation-spinner" style="display: none; padding: 1rem; text-align: center;">
-                        <div class="spinner-border spinner-border-sm" role="status"></div>
-                        <span style="margin-left: 0.5rem;">Translating...</span>
-                    </div>
-                </div>
-                <div class="col-auto p-1 d-flex flex-column">
-                    <button type="button" class="btn btn-sm btn-outline-secondary copy-target-btn" title="Copy to clipboard">📋</button>
-                    <button type="button" class="btn btn-sm btn-outline-secondary quick-question-btn mt-1" title="Ask about this translation">?</button>
-                </div>
+            <div class="translation-alternatives-container px-3 py-2"></div>
+            <div class="px-3 pb-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary add-translation-alternative-btn">+ Add translation alternative</button>
             </div>
             <div class="translation-sections-area">
                 <div class="row g-1 align-items-center px-3 py-1" style="border-top: 1px solid var(--bs-border-color);">
                     <div class="col translation-sections-tabs-col">
-                        <div class="row g-1 align-items-center justify-content-end">
-                            <div class="col">
-                                <ul class="nav nav-tabs translation-section-tabs" role="tablist">
-                                    <li class="nav-item" role="presentation">
-                                        <button type="button" class="nav-link translation-section-tab active" id="literal-tab" data-bs-toggle="tab" data-bs-target="#literal-pane" role="tab" aria-controls="literal-pane" aria-selected="true">Literally</button>
-                                    </li>
-                                    <li class="nav-item" role="presentation">
-                                        <button type="button" class="nav-link translation-section-tab" id="words-tab" data-bs-toggle="tab" data-bs-target="#words-pane" role="tab" aria-controls="words-pane" aria-selected="false">Words</button>
-                                    </li>
-                                    <li class="nav-item" role="presentation">
-                                        <button type="button" class="nav-link translation-section-tab" id="explanation-tab" data-bs-toggle="tab" data-bs-target="#explanation-pane" role="tab" aria-controls="explanation-pane" aria-selected="false">Explanation</button>
-                                    </li>
-                                    <li class="nav-item" role="presentation">
-                                        <button type="button" class="nav-link translation-section-tab" id="nuances-tab" data-bs-toggle="tab" data-bs-target="#nuances-pane" role="tab" aria-controls="nuances-pane" aria-selected="false">Nuances</button>
-                                    </li>
-                                    <li class="nav-item" role="presentation">
-                                        <button type="button" class="nav-link translation-section-tab" id="interpretation-tab" data-bs-toggle="tab" data-bs-target="#interpretation-pane" role="tab" aria-controls="interpretation-pane" aria-selected="false">Interpretation</button>
-                                    </li>
-                                </ul>
-                            </div>
-                        </div>
+                        <ul class="nav nav-tabs translation-section-tabs" role="tablist">
+                            <li class="nav-item" role="presentation">
+                                <button type="button" class="nav-link translation-section-tab active" data-section="literal" role="tab" aria-selected="true">Literally</button>
+                            </li>
+                            <li class="nav-item" role="presentation">
+                                <button type="button" class="nav-link translation-section-tab" data-section="words" role="tab" aria-selected="false">Words</button>
+                            </li>
+                            <li class="nav-item" role="presentation">
+                                <button type="button" class="nav-link translation-section-tab" data-section="explanation" role="tab" aria-selected="false">Explanation</button>
+                            </li>
+                            <li class="nav-item" role="presentation">
+                                <button type="button" class="nav-link translation-section-tab" data-section="nuances" role="tab" aria-selected="false">Nuances</button>
+                            </li>
+                            <li class="nav-item" role="presentation">
+                                <button type="button" class="nav-link translation-section-tab" data-section="interpretation" role="tab" aria-selected="false">Interpretation</button>
+                            </li>
+                        </ul>
                     </div>
                     <div class="ms-auto col-auto">
                         <button type="button" class="btn btn-sm btn-outline-secondary toggle-sections-btn" title="Toggle sections">▼</button>
                     </div>
                 </div>
-                <div class="tab-content translation-sections-content">
-                    <div class="tab-pane fade show active" id="literal-pane" role="tabpanel" aria-labelledby="literal-tab">
-                        <div class="translation-literal p-2 small text-justify">
-                            <button type="button"
-                                    class="btn btn-sm btn-outline-secondary section-regenerate-btn regenerate-literal-btn"
-                                    style="display: none;"
-                                    title="Regenerate literal translation"
-                                    aria-label="Regenerate literal translation">↻</button>
-                            <div class="translation-literal-content"></div>
-                        </div>
-                    </div>
-                    <div class="tab-pane fade" id="words-pane" role="tabpanel" aria-labelledby="words-tab">
-                        <div class="translation-words p-2 small text-justify">
-                            <button type="button"
-                                    class="btn btn-sm btn-outline-secondary section-regenerate-btn regenerate-words-btn"
-                                    style="display: none;"
-                                    title="Regenerate words"
-                                    aria-label="Regenerate words">↻</button>
-                            <div class="translation-words-content"></div>
-                        </div>
-                    </div>
-                    <div class="tab-pane fade" id="explanation-pane" role="tabpanel" aria-labelledby="explanation-tab">
-                        <div class="translation-explanation p-2 small text-justify"></div>
-                    </div>
-                    <div class="tab-pane fade" id="nuances-pane" role="tabpanel" aria-labelledby="nuances-tab">
-                        <div class="translation-nuances p-2 small text-justify"></div>
-                    </div>
-                    <div class="tab-pane fade" id="interpretation-pane" role="tabpanel" aria-labelledby="interpretation-tab">
-                        <div class="translation-thinking" style="display: none;">
-                            <div class="thinking-content"></div>
-                        </div>
-                        <div class="translation-interpretation p-2 small text-justify">
-                            <button type="button"
-                                    class="btn btn-sm btn-outline-secondary section-regenerate-btn regenerate-interpretation-btn"
-                                    style="display: none;"
-                                    title="Regenerate interpretation"
-                                    aria-label="Regenerate interpretation">↻</button>
-                            <div class="interpretation-markdown"></div>
-                            <span class="interpretation-raw"></span>
-                        </div>
-                        <div class="interpretation-followup px-2 pb-2" style="display: none;">
-                            <div class="quick-question-history interpretation-followup-history"></div>
-                            <div class="translation-thinking interpretation-followup-thinking my-2"
-                                 style="border: 1px solid black; border-radius: 0.25rem; display: none;">
-                                <div class="thinking-content interpretation-followup-thinking-content"></div>
-                            </div>
-                            <div class="d-flex gap-1 align-items-start">
-                                <textarea class="form-control form-control-sm interpretation-followup-input" rows="2" placeholder="Tell me more."></textarea>
-                                <button type="button" class="btn btn-sm btn-outline-secondary interpretation-followup-ask-btn">Ask</button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-            <div class="translation-error" style="display: none; padding: 0.75rem; background: var(--bs-danger-bg-subtle); color: var(--bs-danger);">
-                <div class="d-flex align-items-center gap-2">
-                    <div class="error-message flex-grow-1"></div>
-                    <button type="button" class="btn btn-sm btn-outline-danger retry-btn">Retry</button>
+                <div class="translation-sections-content">
+                    <div class="translation-section-content p-2 small text-justify"></div>
                 </div>
             </div>
         </div>
@@ -670,8 +648,6 @@
                     <span class="translation-char-count"></span>
                 </div>
                 <div class="col text-end">
-                    <span class="ms-2 translation-model-name"></span>
-                    <button type="button" class="btn btn-sm btn-outline-danger stop-generation-btn ms-2" style="display: none;" title="Stop generation">⏹</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary delete-translation-btn ms-2" title="Delete message">✕</button>
                 </div>
             </div>
@@ -697,82 +673,145 @@
                             aria-label="Reply to…" title="Reply to…">↩</button>
                 </div>
             </div>
-            <div class="translation-thinking" style="display: none;">
-                <div class="thinking-content"></div>
-            </div>
-            <div class="retranslation-tabs px-3 py-1" style="border-top: 1px solid var(--bs-border-color); border-bottom: 1px solid var(--bs-border-color);"></div>
-            <div class="row px-3">
-                <div class="col text-justify p-2">
-                    <div class="translation-target"></div>
-                    <div class="translation-spinner" style="display: none; padding: 1rem; text-align: center;">
-                        <div class="spinner-border spinner-border-sm" role="status"></div>
-                        <span style="margin-left: 0.5rem;">Translating...</span>
-                    </div>
-                </div>
-                <div class="col-auto p-1 d-flex flex-column">
-                    <button type="button" class="btn btn-sm btn-outline-secondary copy-target-btn" title="Copy to clipboard">📋</button>
-                    <button type="button" class="btn btn-sm btn-outline-secondary regenerate-translation-btn mt-1" title="Regenerate translation">↻</button>
-                </div>
+            <div class="translation-alternatives-container px-3 py-2"></div>
+            <div class="px-3 pb-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary add-translation-alternative-btn">+ Add translation alternative</button>
             </div>
             <div class="translation-sections-area">
                 <div class="row g-1 align-items-center px-3 py-1" style="border-top: 1px solid var(--bs-border-color);">
                     <div class="col translation-sections-tabs-col">
-                        <div class="row g-1 align-items-center">
-                            <div class="col">
-                                <ul class="nav nav-tabs translation-section-tabs" role="tablist">
-                                    <li class="nav-item" role="presentation">
-                                        <button type="button" class="nav-link translation-section-tab active" id="literal-tab" data-bs-toggle="tab" data-bs-target="#literal-pane" role="tab" aria-controls="literal-pane" aria-selected="true">Literally</button>
-                                    </li>
-                                    <li class="nav-item" role="presentation">
-                                        <button type="button" class="nav-link translation-section-tab" id="words-tab" data-bs-toggle="tab" data-bs-target="#words-pane" role="tab" aria-controls="words-pane" aria-selected="false">Words</button>
-                                    </li>
-                                    <li class="nav-item" role="presentation">
-                                        <button type="button" class="nav-link translation-section-tab" id="explanation-tab" data-bs-toggle="tab" data-bs-target="#explanation-pane" role="tab" aria-controls="explanation-pane" aria-selected="false">Explanation</button>
-                                    </li>
-                                    <li class="nav-item" role="presentation">
-                                        <button type="button" class="nav-link translation-section-tab" id="nuances-tab" data-bs-toggle="tab" data-bs-target="#nuances-pane" role="tab" aria-controls="nuances-pane" aria-selected="false">Nuances</button>
-                                    </li>
-                                </ul>
-                            </div>
-                        </div>
+                        <ul class="nav nav-tabs translation-section-tabs" role="tablist">
+                            <li class="nav-item" role="presentation">
+                                <button type="button" class="nav-link translation-section-tab active" data-section="literal" role="tab" aria-selected="true">Literally</button>
+                            </li>
+                            <li class="nav-item" role="presentation">
+                                <button type="button" class="nav-link translation-section-tab" data-section="words" role="tab" aria-selected="false">Words</button>
+                            </li>
+                            <li class="nav-item" role="presentation">
+                                <button type="button" class="nav-link translation-section-tab" data-section="explanation" role="tab" aria-selected="false">Explanation</button>
+                            </li>
+                            <li class="nav-item" role="presentation">
+                                <button type="button" class="nav-link translation-section-tab" data-section="nuances" role="tab" aria-selected="false">Nuances</button>
+                            </li>
+                        </ul>
                     </div>
-                    <div class="col-auto">
+                    <div class="ms-auto col-auto">
                         <button type="button" class="btn btn-sm btn-outline-secondary toggle-sections-btn" title="Toggle sections">▼</button>
                     </div>
                 </div>
-                <div class="tab-content translation-sections-content">
-                    <div class="tab-pane fade show active" id="literal-pane" role="tabpanel" aria-labelledby="literal-tab">
-                        <div class="translation-literal p-2 small text-justify">
-                            <button type="button"
-                                    class="btn btn-sm btn-outline-secondary section-regenerate-btn regenerate-literal-btn"
-                                    style="display: none;"
-                                    title="Regenerate literal translation"
-                                    aria-label="Regenerate literal translation">↻</button>
-                            <div class="translation-literal-content"></div>
-                        </div>
-                    </div>
-                    <div class="tab-pane fade" id="words-pane" role="tabpanel" aria-labelledby="words-tab">
-                        <div class="translation-words p-2 small text-justify">
-                            <button type="button"
-                                    class="btn btn-sm btn-outline-secondary section-regenerate-btn regenerate-words-btn"
-                                    style="display: none;"
-                                    title="Regenerate words"
-                                    aria-label="Regenerate words">↻</button>
-                            <div class="translation-words-content"></div>
-                        </div>
-                    </div>
-                    <div class="tab-pane fade" id="explanation-pane" role="tabpanel" aria-labelledby="explanation-tab">
-                        <div class="translation-explanation p-2 small text-justify"></div>
-                    </div>
-                    <div class="tab-pane fade" id="nuances-pane" role="tabpanel" aria-labelledby="nuances-tab">
-                        <div class="translation-nuances p-2 small text-justify"></div>
-                    </div>
+                <div class="translation-sections-content">
+                    <div class="translation-section-content p-2 small text-justify"></div>
                 </div>
             </div>
-            <div class="translation-error" style="display: none; padding: 0.75rem; background: var(--bs-danger-bg-subtle); color: var(--bs-danger);">
-                <div class="d-flex align-items-center gap-2">
-                    <div class="error-message flex-grow-1"></div>
-                    <button type="button" class="btn btn-sm btn-outline-danger retry-btn">Retry</button>
+        </div>
+    </template>
+
+    <!-- translation-alternative-template: One translation alternative column -->
+    <template id="translation-alternative-template">
+        <div class="translation-alternative">
+            <div class="d-flex align-items-center justify-content-between gap-2 mb-1">
+                <span class="translation-alternative-model small text-secondary text-truncate"></span>
+                <div class="d-flex gap-1 flex-shrink-0">
+                    <button type="button" class="btn btn-sm btn-outline-secondary stop-generation-btn" style="display: none;" title="Stop generation">⏹</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary copy-target-btn" title="Copy translation">📋</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary quick-question-btn" title="Ask about this translation">?</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary regenerate-translation-btn" title="Regenerate translation with this model">↻</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary remove-alternative-btn" title="Remove translation alternative">×</button>
+                </div>
+            </div>
+            <div class="translation-thinking" style="display: none;">
+                <div class="thinking-content"></div>
+            </div>
+            <div class="translation-target text-justify"></div>
+            <div class="translation-spinner" style="display: none; padding: 1rem; text-align: center;">
+                <div class="spinner-border spinner-border-sm" role="status"></div>
+                <span style="margin-left: 0.5rem;">Translating...</span>
+            </div>
+            <div class="translation-alternative-error small text-danger" style="display: none; padding-top: 0.25rem;">
+                <span class="alternative-error-message"></span>
+                <button type="button" class="btn btn-sm btn-outline-danger retry-alternative-btn ms-1">Retry</button>
+            </div>
+        </div>
+    </template>
+
+    <!-- section-column-template: One alternative's content within a section tab -->
+    <template id="section-column-template">
+        <div class="translation-section-column">
+            <div class="d-flex align-items-center justify-content-between gap-2 mb-1">
+                <div class="translation-section-column-model small text-secondary"></div>
+                <button type="button" class="btn btn-sm btn-outline-secondary section-column-regenerate-btn" style="display: none;" title="Regenerate section">↻</button>
+            </div>
+            <div class="translation-section-column-body small text-justify"></div>
+        </div>
+    </template>
+
+    <!-- interpretation-group-template: Interpretation alternatives for one translation alternative -->
+    <template id="interpretation-group-template">
+        <div class="interpretation-group mb-3">
+            <div class="d-flex align-items-center justify-content-between gap-2 mb-1">
+                <span class="interpretation-group-model small text-secondary"></span>
+                <button type="button" class="btn btn-sm btn-outline-secondary add-interpretation-btn">+ Add interpretation</button>
+            </div>
+            <div class="interpretation-alternatives-container"></div>
+        </div>
+    </template>
+
+    <!-- interpretation-alternative-template: One interpretation alternative card with follow-up thread -->
+    <template id="interpretation-alternative-template">
+        <div class="interpretation-alternative border rounded p-2">
+            <div class="d-flex align-items-center justify-content-between gap-2 mb-1">
+                <span class="interpretation-alternative-model small text-secondary"></span>
+                <div class="d-flex gap-1">
+                    <button type="button" class="btn btn-sm btn-outline-secondary regenerate-interpretation-btn" title="Regenerate interpretation">↻</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary remove-interpretation-btn" title="Remove interpretation alternative">×</button>
+                </div>
+            </div>
+            <div class="translation-thinking" style="display: none; border: 1px solid var(--bs-border-color); border-radius: 0.25rem;">
+                <div class="thinking-content"></div>
+            </div>
+            <div class="translation-interpretation small text-justify">
+                <div class="interpretation-markdown"></div>
+                <span class="interpretation-raw"></span>
+            </div>
+            <div class="interpretation-spinner small" style="display: none; padding: 0.5rem 0;">
+                <div class="spinner-border spinner-border-sm" role="status"></div>
+                <span style="margin-left: 0.5rem;">Interpreting...</span>
+            </div>
+            <div class="interpretation-error small text-danger" style="display: none;"></div>
+            <div class="interpretation-followup mt-2" style="display: none;">
+                <div class="quick-question-history interpretation-followup-history"></div>
+                <div class="translation-thinking interpretation-followup-thinking my-2"
+                     style="border: 1px solid black; border-radius: 0.25rem; display: none;">
+                    <div class="thinking-content interpretation-followup-thinking-content"></div>
+                </div>
+                <div class="quick-question-model-row d-flex justify-content-end mb-1">
+                    <select class="form-select form-select-sm interpretation-followup-model-select" aria-label="Model for this follow-up question"></select>
+                </div>
+                <div class="d-flex gap-1 align-items-start">
+                    <textarea class="form-control form-control-sm interpretation-followup-input" rows="2" placeholder="Tell me more."></textarea>
+                    <button type="button" class="btn btn-sm btn-outline-secondary interpretation-followup-ask-btn">Ask</button>
+                </div>
+            </div>
+        </div>
+    </template>
+
+    <!-- model-picker-modal-template: Modal for choosing a model for a new translation or interpretation alternative -->
+    <template id="model-picker-modal-template">
+        <div class="modal fade" tabindex="-1" role="dialog" aria-labelledby="model-picker-title" aria-hidden="true" data-bs-focus="false">
+            <div class="modal-dialog modal-dialog-centered">
+                <div class="modal-content">
+                    <div class="modal-header">
+                        <h5 class="modal-title" id="model-picker-title"></h5>
+                        <button type="button" class="btn-close model-picker-close-btn" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <p class="small text-secondary model-picker-description"></p>
+                        <select class="form-select form-select-sm model-picker-select" aria-label="Model"></select>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary model-picker-cancel-btn">Cancel</button>
+                        <button type="button" class="btn btn-primary model-picker-confirm-btn">Add</button>
+                    </div>
                 </div>
             </div>
         </div>
@@ -1380,6 +1419,9 @@
                             <div class="translation-thinking my-2" style="border: 1px solid black; border-radius: 0.25rem; display: none;">
                                 <div class="thinking-content"></div>
                             </div>
+                            <div class="quick-question-model-row d-flex justify-content-end mb-1">
+                                <select class="form-select form-select-sm" id="quick-question-model-select" aria-label="Model for this question"></select>
+                            </div>
                             <textarea class="form-control" id="quick-question-input" rows="3" placeholder="How's this?"></textarea>
                         </div>
                         <div class="modal-footer">
@@ -1391,11 +1433,49 @@
             </div>
         </template>
 
-        <!-- quick-question-history-item-template: Template for a single Q&A pair in the quick question dialog history -->
+        <!-- quick-question-history-item-template: Template for a single Q&A pair in a quick-question or follow-up history -->
         <template id="quick-question-history-item-template">
             <div class="quick-question-history-item">
-                <div class="quick-question-q text-secondary small mb-1"></div>
+                <div class="d-flex align-items-baseline gap-2">
+                    <div class="quick-question-q text-secondary small mb-1"></div>
+                    <span class="quick-question-model small text-secondary ms-auto"></span>
+                </div>
                 <div class="quick-question-a"></div>
+            </div>
+        </template>
+
+        <!-- archived-sessions-modal-template: Modal for browsing archived conversations -->
+        <template id="archived-sessions-modal-template">
+            <div class="modal fade" tabindex="-1" role="dialog" aria-labelledby="archived-sessions-title" aria-hidden="true" data-bs-focus="false">
+                <div class="modal-dialog modal-lg modal-dialog-centered">
+                    <div class="modal-content">
+                        <div class="modal-header">
+                            <h5 class="modal-title" id="archived-sessions-title">Archived Conversations</h5>
+                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                        </div>
+                        <div class="modal-body">
+                            <div class="archived-sessions-list"></div>
+                            <div class="archived-sessions-empty text-secondary small" style="display: none;">No archived conversations.</div>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </template>
+
+        <!-- archived-session-item-template: One archived conversation row with open and restore actions -->
+        <template id="archived-session-item-template">
+            <div class="archived-session-item border rounded p-2 d-flex align-items-center gap-3">
+                <div class="flex-grow-1">
+                    <div class="archived-session-name fw-semibold text-truncate"></div>
+                    <div class="archived-session-meta small text-secondary text-truncate"></div>
+                </div>
+                <div class="d-flex gap-1 flex-shrink-0">
+                    <button type="button" class="btn btn-sm btn-outline-secondary archived-session-open-btn">Open</button>
+                    <button type="button" class="btn btn-sm btn-outline-primary archived-session-restore-btn">Restore</button>
+                </div>
             </div>
         </template>
 

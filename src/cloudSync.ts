@@ -11,6 +11,8 @@ import { STATE } from './state';
 import * as ui from './ui';
 import type { SyncFileInfo, SyncConflict, SyncDeletion, SyncActions, SyncManifest, WorkerErrorResponse, SyncJournalEntry } from './types/cloudSync';
 import type { CloudSyncState } from './types/state';
+import type { Translation } from './types/translation';
+import { ensureEntries, getPrimaryAlternative } from './core/translation';
 
 const WORKER_BASE_URL = import.meta.env.DEV
     ? 'http://localhost:8787'
@@ -882,17 +884,20 @@ export async function showConflictModal(
             if (conflict.path.includes('/translations/')) {
                 fileType = 'translation';
                 try {
-                    const localData = JSON.parse(conflict.localContent) as { pill?: string; entries?: Array<{ source?: string; translation?: string }>; deviceId?: string };
+                    const localData = JSON.parse(conflict.localContent) as Translation;
                     localPill = localData.pill ?? '';
-                    localSource = localData.entries?.[0]?.source ?? '';
-                    localTranslation = localData.entries?.[0]?.translation ?? '';
+                    const localEntry = getPrimaryAlternative(localData);
+                    localSource = localEntry?.source ?? '';
+                    localTranslation = localEntry?.translation ?? '';
                 } catch {}
                 if (conflict.remoteContent) {
                     try {
-                        const remoteData = JSON.parse(conflict.remoteContent) as { pill?: string; entries?: Array<{ source?: string; translation?: string }>; deviceId?: string };
+                        const remoteData = JSON.parse(conflict.remoteContent) as Translation & { deviceId?: string };
+                        ensureEntries(remoteData);
                         remotePill = remoteData.pill ?? '';
-                        remoteSource = remoteData.entries?.[0]?.source ?? '';
-                        remoteTranslation = remoteData.entries?.[0]?.translation ?? '';
+                        const remoteEntry = getPrimaryAlternative(remoteData);
+                        remoteSource = remoteEntry?.source ?? '';
+                        remoteTranslation = remoteEntry?.translation ?? '';
                         remoteDevice = remoteData.deviceId ?? '';
                     } catch {}
                 }

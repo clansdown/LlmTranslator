@@ -2,8 +2,136 @@
  * Core translation logic
  * Pure functions with no DOM dependencies — importable from SW or main thread
  */
-import type { Translation, TranslationEntry, TranslationWordItem, WordItem, MessageReplyReference, TextReplyReference, ReplyReference } from '@/types/translation';
+import type { Translation, TranslationEntry, TranslationWordItem, WordItem, MessageReplyReference, TextReplyReference, ReplyReference, GenerationStatus, InterpretationAlternative } from '@/types/translation';
 import type { TranslationTag } from '@/types/translationTag';
+
+/**
+ * Legacy fields that may exist on saved translations or entries before normalization.
+ */
+interface LegacyTranslationFields {
+    source?: string;
+    intent?: string;
+    model?: string;
+    modelName?: string;
+    prompt?: string;
+    promptContent?: string;
+    translation?: string;
+    explanation?: string;
+    nuances?: string;
+    reasoning?: string;
+    reasoningDetails?: string;
+    literalRetranslation?: string;
+    literalPending?: boolean;
+    wordDefinitions?: string;
+    wordData?: TranslationWordItem[];
+    wordPending?: boolean;
+    interpretation?: string;
+    interpretationPending?: boolean;
+}
+
+/**
+ * Legacy entry input shape accepted during normalization.
+ */
+type LegacyTranslationEntry = Partial<TranslationEntry> & LegacyTranslationFields;
+
+/**
+ * Translation with optional legacy top-level mirror fields.
+ */
+type TranslationWithLegacy = Translation & LegacyTranslationFields;
+
+/**
+ * Reports whether a value is a valid generation status.
+ * @param {unknown} value - Value to test
+ * @returns {boolean} True when value is a GenerationStatus
+ */
+function isGenerationStatus(value: unknown): value is GenerationStatus {
+    return value === 'pending' || value === 'streaming' || value === 'complete' || value === 'error';
+}
+
+/**
+ * Creates a deterministic id for a legacy translation alternative.
+ * @param {string} translationId - Owning translation id
+ * @param {number} index - Entry index
+ * @returns {string} Stable alternative id
+ */
+export function createEntryId(translationId: string, index: number): string {
+    return `entry-${translationId}-${index}`;
+}
+
+/**
+ * Creates a deterministic id for a legacy interpretation alternative.
+ * @param {string} translationId - Owning translation id
+ * @param {string} entryId - Owning translation alternative id
+ * @param {number} index - Interpretation index
+ * @returns {string} Stable interpretation id
+ */
+export function createInterpretationId(translationId: string, entryId: string, index: number): string {
+    return `interp-${translationId}-${entryId}-${index}`;
+}
+
+/**
+ * Creates a pending interpretation alternative.
+ * @param {string} id - Stable interpretation id
+ * @param {string} model - Model id
+ * @param {string} modelName - Model display name
+ * @returns {InterpretationAlternative} New pending interpretation alternative
+ */
+export function createPendingInterpretationAlternative(id: string, model: string, modelName: string): InterpretationAlternative {
+    return {
+        id,
+        model,
+        modelName,
+        text: '',
+        reasoning: '',
+        status: 'pending',
+        error: null
+    };
+}
+
+/**
+ * Creates a pending translation alternative.
+ * @param {Object} fields - Fields copied into the new alternative
+ * @param {string} fields.id - Stable alternative id
+ * @param {string} fields.source - Source text
+ * @param {string} fields.intent - Intent text
+ * @param {string} fields.model - Model id
+ * @param {string} fields.modelName - Model display name
+ * @param {string} fields.prompt - Prompt name
+ * @param {string} fields.promptContent - Prompt content
+ * @returns {TranslationEntry} New pending translation alternative
+ */
+export function createPendingTranslationAlternative(fields: {
+    id: string;
+    source: string;
+    intent: string;
+    model: string;
+    modelName: string;
+    prompt: string;
+    promptContent: string;
+}): TranslationEntry {
+    return {
+        id: fields.id,
+        source: fields.source,
+        intent: fields.intent,
+        model: fields.model,
+        modelName: fields.modelName,
+        prompt: fields.prompt,
+        promptContent: fields.promptContent,
+        translation: '',
+        explanation: '',
+        nuances: '',
+        reasoning: '',
+        reasoningDetails: '',
+        literalRetranslation: undefined,
+        literalPending: false,
+        wordDefinitions: undefined,
+        wordData: undefined,
+        wordPending: false,
+        status: 'pending',
+        error: null,
+        interpretations: []
+    };
+}
 
 /**
  * Formats a timestamp as local date/time string
@@ -234,38 +362,237 @@ export function parseWordDefinitions(xml: string): TranslationWordItem[] {
 }
 
 /**
- * Ensures a translation has entries array with at least one entry
- * Constructs entries[0] from top-level fields if missing for backward compat
- * @param {Translation} translation - Translation object to check
+ * Derives a missing legacy entry status from its content and message status.
+ * @param {LegacyTranslationEntry} entry - Entry being normalized
+ * @param {Translation} translation - Owning translation
+ * @param {number} index - Entry index after legacy active-entry promotion
+ * @returns {GenerationStatus} Normalized status
+ */
+function deriveEntryStatus(entry: LegacyTranslationEntry, translation: Translation, index: number): GenerationStatus {
+    if (isGenerationStatus(entry.status)) {
+        return entry.status;
+    }
+    const hasText = typeof entry.translation === 'string' && entry.translation.trim().length > 0;
+    if (hasText) {
+        return 'complete';
+    }
+    if (index === 0 && isGenerationStatus(translation.status) && translation.status !== 'complete') {
+        return translation.status;
+    }
+    if (translation.status === 'error') {
+        return 'error';
+    }
+    return 'complete';
+}
+
+/**
+ * Normalizes the interpretations array for one translation entry.
+ * @param {Translation} translation - Owning translation
+ * @param {string} entryId - Stable entry id
+ * @param {LegacyTranslationEntry} entry - Entry being normalized
+ * @returns {InterpretationAlternative[]} Normalized interpretations
+ */
+function normalizeInterpretations(translation: Translation, entryId: string, entry: LegacyTranslationEntry): InterpretationAlternative[] {
+    const rawInterpretations: unknown = entry.interpretations;
+    const hasLegacyInterpretation = typeof entry.interpretation === 'string' && entry.interpretation.trim().length > 0;
+    if (Array.isArray(rawInterpretations) && (rawInterpretations.length > 0 || (!hasLegacyInterpretation && !entry.interpretationPending))) {
+        return rawInterpretations.map(function(raw: unknown, index: number): InterpretationAlternative {
+            const source = raw as Partial<InterpretationAlternative>;
+            const status: GenerationStatus = isGenerationStatus(source.status) ? source.status : 'complete';
+            return {
+                id: typeof source.id === 'string' && source.id ? source.id : createInterpretationId(translation.id, entryId, index),
+                model: source.model ?? '',
+                modelName: source.modelName ?? '',
+                text: source.text ?? '',
+                reasoning: source.reasoning ?? '',
+                status: status,
+                error: source.error ?? null,
+                generationId: source.generationId,
+                usage: source.usage,
+                cost: source.cost
+            };
+        });
+    }
+
+    const legacyText = entry.interpretation;
+    const legacyPending = entry.interpretationPending === true;
+    if (typeof legacyText === 'string' && legacyText.trim().length > 0) {
+        return [{
+            id: createInterpretationId(translation.id, entryId, 0),
+            model: '',
+            modelName: '',
+            text: legacyText,
+            reasoning: '',
+            status: 'complete',
+            error: null
+        }];
+    }
+    if (legacyPending) {
+        return [{
+            id: createInterpretationId(translation.id, entryId, 0),
+            model: '',
+            modelName: '',
+            text: '',
+            reasoning: '',
+            status: 'pending',
+            error: null
+        }];
+    }
+    return [];
+}
+
+/**
+ * Normalizes one translation entry in place.
+ * @param {Translation} translation - Owning translation
+ * @param {TranslationEntry} entry - Entry to normalize
+ * @param {number} index - Entry index
+ * @returns {void}
+ */
+function normalizeEntry(translation: Translation, entry: TranslationEntry, index: number): void {
+    const legacyEntry = entry as TranslationEntry & LegacyTranslationFields & Partial<TranslationEntry>;
+    if (typeof legacyEntry.id !== 'string' || !legacyEntry.id) {
+        legacyEntry.id = createEntryId(translation.id, index);
+    }
+    legacyEntry.status = deriveEntryStatus(legacyEntry, translation, index);
+    legacyEntry.error = typeof legacyEntry.error === 'string' ? legacyEntry.error : (legacyEntry.status === 'error' ? 'Generation was interrupted.' : null);
+    legacyEntry.interpretations = normalizeInterpretations(translation, legacyEntry.id, legacyEntry);
+    delete legacyEntry.interpretation;
+    delete legacyEntry.interpretationPending;
+}
+
+/**
+ * Ensures a translation has normalized entries with at least one entry.
+ * Promotes a legacy active entry, migrates legacy top-level fields, and
+ * converts legacy single interpretation fields into interpretation alternatives.
+ * @param {Translation} translation - Translation object to normalize
  * @returns {void}
  */
 export function ensureEntries(translation: Translation): void {
-    if (translation.entries && translation.entries.length > 0) {
-        return;
+    const legacyTranslation = translation as TranslationWithLegacy;
+    if (!translation.entries || translation.entries.length === 0) {
+        const legacyActiveIndex = typeof translation.activeEntryIndex === 'number' ? translation.activeEntryIndex : 0;
+        const entryId = createEntryId(translation.id, 0);
+        const status: GenerationStatus = isGenerationStatus(translation.status) ? translation.status : 'complete';
+        const legacyEntry: LegacyTranslationEntry = {
+            id: entryId,
+            source: legacyTranslation.source ?? '',
+            intent: legacyTranslation.intent ?? '',
+            model: legacyTranslation.model ?? '',
+            modelName: legacyTranslation.modelName ?? '',
+            prompt: legacyTranslation.prompt ?? '',
+            promptContent: legacyTranslation.promptContent ?? '',
+            translation: legacyTranslation.translation ?? '',
+            explanation: legacyTranslation.explanation ?? '',
+            nuances: legacyTranslation.nuances ?? '',
+            reasoning: legacyTranslation.reasoning ?? '',
+            reasoningDetails: legacyTranslation.reasoningDetails ?? '',
+            literalRetranslation: legacyTranslation.literalRetranslation,
+            literalPending: legacyTranslation.literalPending,
+            wordDefinitions: legacyTranslation.wordDefinitions,
+            wordData: legacyTranslation.wordData,
+            wordPending: legacyTranslation.wordPending,
+            interpretation: legacyTranslation.interpretation,
+            interpretationPending: legacyTranslation.interpretationPending,
+            status: legacyActiveIndex === 0 ? status : undefined,
+            error: legacyActiveIndex === 0 ? translation.error : null,
+            interpretations: undefined
+        };
+        translation.entries = [legacyEntry as TranslationEntry];
+    } else if (translation.activeEntryIndex > 0 && translation.activeEntryIndex < translation.entries.length) {
+        const activeEntry = translation.entries.splice(translation.activeEntryIndex, 1)[0];
+        translation.entries.unshift(activeEntry);
     }
-    const entry: TranslationEntry = {
-        source: (translation as any).source ?? '',
-        intent: (translation as any).intent ?? '',
-        model: (translation as any).model ?? '',
-        modelName: (translation as any).modelName ?? '',
-        prompt: (translation as any).prompt ?? '',
-        promptContent: (translation as any).promptContent ?? '',
-        translation: (translation as any).translation ?? '',
-        explanation: (translation as any).explanation ?? '',
-        nuances: (translation as any).nuances ?? '',
-        reasoning: (translation as any).reasoning ?? '',
-        reasoningDetails: (translation as any).reasoningDetails ?? '',
-        literalRetranslation: (translation as any).literalRetranslation,
-        literalPending: (translation as any).literalPending,
-        wordDefinitions: (translation as any).wordDefinitions,
-        wordData: (translation as any).wordData,
-        wordPending: (translation as any).wordPending,
-        interpretation: (translation as any).interpretation,
-        interpretationPending: (translation as any).interpretationPending
-    };
-    translation.entries = [entry];
+
+    translation.entries.forEach(function(entry: TranslationEntry, index: number): void {
+        normalizeEntry(translation, entry, index);
+    });
     translation.activeEntryIndex = 0;
-    translation.includeInContext = (translation as any).includeInContext ?? false;
+    translation.includeInContext = translation.includeInContext ?? false;
+}
+
+/**
+ * Gets the primary/context translation alternative.
+ * Prefers the first complete alternative, otherwise the first available one.
+ * @param {Translation} translation - Translation to inspect
+ * @returns {TranslationEntry | null} Primary alternative, or null when unavailable
+ */
+export function getPrimaryAlternative(translation: Translation): TranslationEntry | null {
+    ensureEntries(translation);
+    const complete = translation.entries.find(function(entry: TranslationEntry): boolean {
+        return entry.status === 'complete';
+    });
+    return complete ?? translation.entries[0] ?? null;
+}
+
+/**
+ * Finds a translation alternative by stable id.
+ * @param {Translation} translation - Translation to inspect
+ * @param {string} alternativeId - Alternative id
+ * @returns {TranslationEntry | undefined} Matching alternative
+ */
+export function getAlternativeById(translation: Translation, alternativeId: string): TranslationEntry | undefined {
+    ensureEntries(translation);
+    return translation.entries.find(function(entry: TranslationEntry): boolean {
+        return entry.id === alternativeId;
+    });
+}
+
+/**
+ * Finds an interpretation alternative by stable id.
+ * @param {TranslationEntry} entry - Translation alternative to inspect
+ * @param {string} interpretationId - Interpretation id
+ * @returns {InterpretationAlternative | undefined} Matching interpretation alternative
+ */
+export function getInterpretationById(entry: TranslationEntry, interpretationId: string): InterpretationAlternative | undefined {
+    return entry.interpretations.find(function(interpretation: InterpretationAlternative): boolean {
+        return interpretation.id === interpretationId;
+    });
+}
+
+/**
+ * Gets the canonical entry storing shared input source sections.
+ * @param {Translation} translation - Translation to inspect
+ * @returns {TranslationEntry | null} First alternative, or null when unavailable
+ */
+export function getSourceSectionsEntry(translation: Translation): TranslationEntry | null {
+    ensureEntries(translation);
+    return translation.entries[0] ?? null;
+}
+
+/**
+ * Syncs legacy top-level mirror fields from the primary alternative.
+ * @param {Translation} translation - Translation to sync
+ * @returns {void}
+ */
+export function syncTopLevelFromPrimary(translation: Translation): void {
+    ensureEntries(translation);
+    const primary = getPrimaryAlternative(translation);
+    if (!primary) return;
+    const mirror = translation as TranslationWithLegacy;
+    mirror.source = primary.source;
+    mirror.intent = primary.intent;
+    mirror.model = primary.model;
+    mirror.modelName = primary.modelName;
+    mirror.prompt = primary.prompt;
+    mirror.promptContent = primary.promptContent;
+    mirror.translation = primary.translation;
+    mirror.explanation = primary.explanation;
+    mirror.nuances = primary.nuances;
+    mirror.reasoning = primary.reasoning;
+    mirror.reasoningDetails = primary.reasoningDetails;
+    mirror.literalRetranslation = primary.literalRetranslation;
+    mirror.literalPending = primary.literalPending;
+    mirror.wordDefinitions = primary.wordDefinitions;
+    mirror.wordData = primary.wordData;
+    mirror.wordPending = primary.wordPending;
+    const firstInterpretation = primary.interpretations[0];
+    mirror.interpretation = firstInterpretation?.text;
+    mirror.interpretationPending = firstInterpretation
+        ? (firstInterpretation.status === 'pending' || firstInterpretation.status === 'streaming')
+        : false;
+    translation.status = primary.status;
+    translation.error = primary.error;
+    translation.activeEntryIndex = 0;
 }
 
 /**
@@ -323,8 +650,7 @@ export function resolveReplyReference(
         return candidate.id === reference.messageId;
     });
     if (target) {
-        ensureEntries(target);
-        const entry = target.entries[target.activeEntryIndex ?? 0];
+        const entry = getPrimaryAlternative(target);
         if (entry) {
             return {
                 kind: 'message',
@@ -348,14 +674,14 @@ export function resolveReplyReference(
 /**
  * Creates a snapshot reference for an already loaded message.
  * @param {Translation} translation - Target message
+ * @param {string} [alternativeId] - Explicit alternative to snapshot; defaults to primary
  * @returns {MessageReplyReference | null} Reference, or null for non-message pills
  */
-export function createMessageReplyReference(translation: Translation): MessageReplyReference | null {
+export function createMessageReplyReference(translation: Translation, alternativeId?: string): MessageReplyReference | null {
     if (translation.pill !== 'input' && translation.pill !== 'output') {
         return null;
     }
-    ensureEntries(translation);
-    const entry = translation.entries[translation.activeEntryIndex ?? 0];
+    const entry = alternativeId ? getAlternativeById(translation, alternativeId) : getPrimaryAlternative(translation);
     return {
         kind: 'message',
         messageId: translation.id,

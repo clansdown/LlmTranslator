@@ -11,8 +11,10 @@ import { initAuthUi } from './authUi';
 import { initCloudSync, setSyncReloadCallback } from './cloudSync';
 import { setConfig as setBackgroundUpdateConfig } from './backgroundUpdate';
 import { resolveEffectiveModel } from './defaultModels';
+import { populateActiveSessionSelector, updateSessionArchiveHeader } from './sessionListUi';
+import { initSessionArchiveUi, refreshArchivedSessionsDialog } from './sessionArchiveUi';
 import type { Config } from './types/config';
-import type { ReasoningLevel } from './types/session';
+import type { ReasoningLevel, TranslationSession } from './types/session';
 
 /**
  * Application configuration object
@@ -79,6 +81,7 @@ async function loadModels(): Promise<void> {
         settings.setModels(approvedModels);
         translation.setModelNameMap(approvedModels);
         translation.setModelOverrideOptions(approvedModels);
+        translation.setApprovedModels(approvedModels);
 
         const resolution = resolveEffectiveModel({
             sessionModel: await translation.getCurrentSessionModel(),
@@ -314,10 +317,13 @@ export async function init(): Promise<void> {
         const sessions = await translation.loadSessionsList();
         if (sessions.some(function(s) { return s.id === savedSessionId; })) {
             await translation.setCurrentSession(savedSessionId);
+        } else {
+            await translation.setCurrentSession('default');
         }
     }
 
     await populateSessionSelector();
+    initSessionArchiveUi();
 
     translation.setupTranslateButtons();
     translation.setupTextareaKeyHandlers();
@@ -368,7 +374,12 @@ export async function init(): Promise<void> {
         }
 
         if (needsSessionList) {
+            const sessions = await translation.loadSessionsList();
+            if (!sessions.some(function(s) { return s.id === translation.getCurrentSessionId(); })) {
+                await translation.setCurrentSession('default');
+            }
             await populateSessionSelector();
+            await refreshArchivedSessionsDialog();
         }
 
         for (const timestamp of currentSessionTimestamps) {
@@ -402,20 +413,15 @@ export async function init(): Promise<void> {
  */
 async function populateSessionSelector(): Promise<void> {
     const selector = document.getElementById("session-selector") as HTMLSelectElement | null;
-    if (!selector) return;
-
     const sessions = await translation.loadSessionsList();
-    selector.innerHTML = "";
-
-    for (const session of sessions) {
-        const option = document.createElement("option");
-        option.value = session.id;
-        option.textContent = session.name;
-        selector.appendChild(option);
-    }
-
     const currentId = translation.getCurrentSessionId();
-    selector.value = currentId;
+    if (selector) {
+        populateActiveSessionSelector(selector, sessions, currentId);
+    }
+    const currentSession = sessions.find(function(session: TranslationSession): boolean {
+        return session.id === currentId;
+    }) ?? null;
+    updateSessionArchiveHeader(currentSession);
 }
 
 /**
@@ -428,10 +434,9 @@ function setupSessionSelectorHandler(): void {
 
     selector.addEventListener("change", async function(): Promise<void> {
         const newSessionId = selector.value;
-        if (newSessionId) {
-            await translation.saveCurrentSession();
-            await translation.setCurrentSession(newSessionId);
-        }
+        if (!newSessionId) return;
+        await translation.saveCurrentSession();
+        await translation.setCurrentSession(newSessionId);
     });
 }
 

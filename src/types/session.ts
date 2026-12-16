@@ -8,6 +8,7 @@ export interface TranslationSession {
     id: string;
     deviceId?: string;
     name: string;
+    archived: boolean;
     model: string | null;
     theirLanguage: string;
     myLanguage: string;

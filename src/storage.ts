@@ -39,6 +39,7 @@
 import type { Conversation, ConversationSummary } from './types/state';
 import type { Translation } from './types/translation';
 import type { TranslationSession } from './types/session';
+import { ensureEntries } from './core/translation';
 import { getDefaultTags } from './defaultTranslationTags';
 import { DEBUG_TRANSLATIONS, DEBUG_SESSIONS } from './debug';
 import { queueSync, computeHash } from './cloudSync';
@@ -858,6 +859,7 @@ async function getSessionDirectory(sessionId: string): Promise<FileSystemDirecto
  * @returns {Promise<void>}
  */
 export async function saveSession(session: TranslationSession): Promise<void> {
+    session.archived = session.id === DEFAULT_SESSION_ID ? false : session.archived === true;
     if (DEBUG_SESSIONS) {
         console.log(`[saveSession] Saving session ${session.id}: ${session.name}`);
     }
@@ -901,7 +903,8 @@ export async function loadSession(sessionId: string): Promise<TranslationSession
         const parsedSession = JSON.parse(content) as TranslationSession;
         const session: TranslationSession = {
             ...parsedSession,
-            literalModel: parsedSession.literalModel ?? null
+            literalModel: parsedSession.literalModel ?? null,
+            archived: parsedSession.id === DEFAULT_SESSION_ID ? false : parsedSession.archived === true
         };
         const legacySession = parsedSession as { inputLanguage?: string; readLanguage?: string; writeLanguage?: string };
         if (!session.theirLanguage) {
@@ -1026,6 +1029,7 @@ export async function getOrCreateDefaultSession(model?: string | null, theirLang
     const defaultSession: TranslationSession = {
         id: DEFAULT_SESSION_ID,
         name: "Default",
+        archived: false,
         model: model ?? null,
         theirLanguage: theirLanguage ?? "english",
         myLanguage: theirLanguage ?? "english",
@@ -1124,6 +1128,7 @@ export async function loadSessionTranslationsByTimestamp(sessionId: string, time
                 const file = await fileHandle.getFile();
                 const content = await file.text();
                 const translation = JSON.parse(content) as Translation;
+                ensureEntries(translation);
                 translations.push(translation);
             } catch (e) {
                 if (DEBUG_TRANSLATIONS) {
@@ -1182,6 +1187,7 @@ export async function listSessionTranslations(sessionId: string, pill: 'input' |
                 const file = await fileHandle.getFile();
                 const content = await file.text();
                 const translation = JSON.parse(content) as Translation;
+                ensureEntries(translation);
                 if (translation.pill === pill || (pill === 'output' && translation.pill === 'question')) {
                     translations.push(translation);
                 }
@@ -1217,7 +1223,9 @@ export async function loadSessionTranslation(sessionId: string, timestamp: numbe
         const fileHandle = await sessionDir.getFileHandle(String(timestamp) + '.json');
         const file = await fileHandle.getFile();
         const content = await file.text();
-        return JSON.parse(content) as Translation;
+        const translation = JSON.parse(content) as Translation;
+        ensureEntries(translation);
+        return translation;
     } catch {
         return null;
     }
