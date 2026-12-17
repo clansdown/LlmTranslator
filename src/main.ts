@@ -13,6 +13,7 @@ import { setConfig as setBackgroundUpdateConfig } from './backgroundUpdate';
 import { resolveEffectiveModel } from './defaultModels';
 import { populateActiveSessionSelector, updateSessionArchiveHeader } from './sessionListUi';
 import { initSessionArchiveUi, refreshArchivedSessionsDialog } from './sessionArchiveUi';
+import { initLocalPreferences } from './localPreferences';
 import type { Config } from './types/config';
 import type { ReasoningLevel, TranslationSession } from './types/session';
 
@@ -301,6 +302,9 @@ export async function init(): Promise<void> {
     translation.setConfig(config);
     setOpenRouterConfig(config);
     setBackgroundUpdateConfig(config);
+
+    // Apply this device's display preferences before any content is rendered
+    await initLocalPreferences();
 
     // Initialize sync journal before any storage writes
     const { init: initJournal } = await import('./syncJournal');

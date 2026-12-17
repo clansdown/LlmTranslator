@@ -16,6 +16,7 @@ import { resolveEffectiveModel } from './defaultModels';
 import { partitionSessions, populateActiveSessionSelector, updateSessionArchiveHeader } from './sessionListUi';
 import { archiveSession, showArchivedSessionsDialog } from './sessionArchiveUi';
 import { STATE } from './state';
+import { getReadingTextSize, isReadingTextSize, setReadingTextSize } from './localPreferences';
 import type { Config } from './types/config';
 import type { VisionModel } from './types/api';
 import type { TranslationTag } from './types/translationTag';
@@ -132,6 +133,8 @@ interface SettingsReferences {
     sessionContextChipsContainer: HTMLDivElement;
     sessionContextDropdown: HTMLDivElement;
     deviceNameInput: HTMLInputElement;
+    readingTextSizeSelect: HTMLSelectElement;
+    readingTextSizeStatus: HTMLElement;
 }
 
 let refs: SettingsReferences | null = null;
@@ -276,7 +279,9 @@ function openSettingsModal(): void {
             contextsListContainer: settingsModalElement.querySelector('#settings-contexts-list') as HTMLDivElement,
             sessionContextChipsContainer: settingsModalElement.querySelector('#settings-session-context-chips') as HTMLDivElement,
             sessionContextDropdown: settingsModalElement.querySelector('#settings-session-context-dropdown') as HTMLDivElement,
-            deviceNameInput: settingsModalElement.querySelector('#settings-device-name') as HTMLInputElement
+            deviceNameInput: settingsModalElement.querySelector('#settings-device-name') as HTMLInputElement,
+            readingTextSizeSelect: settingsModalElement.querySelector('#settings-reading-size') as HTMLSelectElement,
+            readingTextSizeStatus: settingsModalElement.querySelector('#settings-reading-size-status') as HTMLElement
         };
 
         setupEventListeners();
@@ -463,6 +468,10 @@ function setupEventListeners(): void {
         }
     });
 
+    refs.readingTextSizeSelect.addEventListener('change', function() {
+        handleReadingTextSizeChange();
+    });
+
     if (settingsModalElement) {
         settingsModalElement.querySelectorAll('[data-bs-toggle="tab"]').forEach(function(btn) {
             btn.addEventListener('shown.bs.tab', async function() {
@@ -573,12 +582,69 @@ async function populateSettingsForm(): Promise<void> {
     populateDefaultMyLanguageDropdown();
     await populateDefaultModelDropdowns();
     populateModelsTab();
+    populateDisplaySettings();
     const savedDeviceName = await readCloudPreference('deviceName');
     if (refs) refs.deviceNameInput.value = savedDeviceName ?? '';
     populateCloudSyncSettings();
     populateLanguageSelect();
     await loadLanguageInstructions();
     await populateContextsTab();
+}
+
+/**
+ * Populates the device-local display settings controls from current state.
+ * @returns {void}
+ */
+function populateDisplaySettings(): void {
+    if (!refs) return;
+    refs.readingTextSizeSelect.value = getReadingTextSize();
+    refs.readingTextSizeSelect.disabled = false;
+    setReadingTextSizeStatus('', false);
+}
+
+/**
+ * Updates the local preference status message.
+ * @param {string} message - Status text to display
+ * @param {boolean} isError - Whether the message reports a failure
+ * @returns {void}
+ */
+function setReadingTextSizeStatus(message: string, isError: boolean): void {
+    if (!refs) return;
+    refs.readingTextSizeStatus.textContent = message;
+    refs.readingTextSizeStatus.classList.toggle('text-danger', isError);
+}
+
+/**
+ * Persists and immediately applies the selected reading text size for this device.
+ * Restores the previous selection and reports an error if saving fails.
+ * @returns {Promise<void>}
+ */
+async function handleReadingTextSizeChange(): Promise<void> {
+    if (!refs) return;
+    const selectedSize = refs.readingTextSizeSelect.value;
+    if (!isReadingTextSize(selectedSize)) {
+        populateDisplaySettings();
+        return;
+    }
+
+    const previousSize = getReadingTextSize();
+    if (selectedSize === previousSize) {
+        setReadingTextSizeStatus('', false);
+        return;
+    }
+
+    refs.readingTextSizeSelect.disabled = true;
+    setReadingTextSizeStatus('', false);
+    try {
+        await setReadingTextSize(selectedSize);
+        setReadingTextSizeStatus('Saved on this device.', false);
+    } catch (error) {
+        console.error('[settings] Failed to save reading text size:', error);
+        refs.readingTextSizeSelect.value = previousSize;
+        setReadingTextSizeStatus('Could not save this device preference. The previous size is still in use.', true);
+    } finally {
+        if (refs) refs.readingTextSizeSelect.disabled = false;
+    }
 }
 
 /**

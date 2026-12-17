@@ -417,6 +417,10 @@ OPFS Root:
 │       ├── cloudSyncEnabled         ← Global cloud sync toggle
 │       └── cloudSyncDeleteRemote    ← Global delete-remote preference
 │
+├── translate-local/                 ← Device-local, app-specific data (never synced)
+│   └── preferences/
+│       └── display.json             ← This device's reading text size
+│
 └── translate/                       ← This app's namespace
     ├── sessions/
     ├── preferences/
@@ -430,7 +434,8 @@ OPFS Root:
 ```
 
 - **`/cloud/`**: Shared data across all FindForge tools. Not backed up to cloud storage.
-- **`/{app_prefix}/`**: App-specific data. Returned by `getOPFSHandle()`. Backed up to cloud storage with the same prefix.
+- **`/translate-local/`**: App-specific preferences that may differ by device (for example reading text size). A sibling of the synced app root, so cloud sync never uploads it. Do not put these under `/translate/` or the cross-app `/cloud/`.
+- **`/translate/`**: App-specific cloud-synced data. Returned by `getOPFSHandle()`. Backed up to cloud storage with the same prefix.
 - **`migrateToNamespacedPaths()`**: One-time migration from old root-level paths to `/{app_prefix}/`. Runs on first storage access. Old data is preserved (copied, not moved).
 
 ### Cloud Storage Namespacing
@@ -451,6 +456,11 @@ The `/cloud/` directory is **never** synced to cloud storage.
 | `APP_PREFIX` | `src/storage.ts` | `'translate'` | OPFS namespace for this app |
 | `CLOUD_PREFIX` | `src/storage.ts` | `'cloud'` | Shared cross-tool namespace |
 | `CLOUD_PREFIX` | `src/cloudSync.ts` | `'translate/'` | Cloud storage path prefix |
+| `LOCAL_APP_PREFIX` | `src/opfs.ts` | `'translate-local'` | Device-local, non-synced app namespace |
+
+### Reading Text Roles
+
+User-readable information text opts into the device-local reading text size preference by adding one global role class as its **final** class: `.reading-text`, `.reading-text-supporting`, `.reading-text-reference` (in-message reply quotes only), or `.reading-text-reference-secondary`. The role class is the sole font-size rule for that element. Do not combine it with `.small`, inline font sizes, or legacy semantic size rules. Apply roles to text regions, not cards containing labels, buttons, or metadata. Labels and controls do not opt in.
 
 ## 18. Service Worker
 

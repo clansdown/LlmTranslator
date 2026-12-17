@@ -60,17 +60,6 @@
             /* text-align: justify; */
         }
 
-        .translation-source {
-            font-size: 0.9rem;
-        }
-
-        .translation-target,
-        .translation-explanation,
-        .translation-nuances {
-            font-size: 1rem;
-        }
-
-
         .translation-source p,
         .translation-target p,
         .translation-literal p,
@@ -257,7 +246,6 @@
             display: flex;
             flex-direction: column-reverse;
             padding: 0.5rem 0.75rem;
-            font-size: 0.85rem;
             color: var(--bs-secondary-color);
             font-style: italic;
             border-bottom: 1px solid var(--bs-border-color);
@@ -422,6 +410,63 @@
         .background-update-streaming .translation-thinking {
             max-height: 250px;
         }
+
+        /*
+         * Reading text roles. A role class is the final class on a semantic text
+         * region and is the sole font-size authority for that element. Its size is
+         * derived from the device-local reading text size preference; labels,
+         * controls, and other chrome do not opt in.
+         */
+        :root {
+            --reading-scale: 1;
+            --reading-size-main: calc(1rem * var(--reading-scale));
+            --reading-size-supporting: calc(0.9rem * var(--reading-scale));
+            --reading-size-reference: calc(0.875rem * var(--reading-scale));
+            --reading-size-reference-secondary: calc(0.8125rem * var(--reading-scale));
+            --reading-color-reference: color-mix(in srgb, var(--bs-body-color) 88%, var(--bs-body-bg));
+            --reading-color-reference-secondary: var(--bs-secondary-color);
+        }
+        :root[data-reading-text-size="x-small"] {
+            --reading-scale: 0.85;
+        }
+        :root[data-reading-text-size="small"] {
+            --reading-scale: 0.92;
+        }
+        :root[data-reading-text-size="default"] {
+            --reading-scale: 1;
+        }
+        :root[data-reading-text-size="large"] {
+            --reading-scale: 1.1;
+        }
+        :root[data-reading-text-size="x-large"] {
+            --reading-scale: 1.2;
+        }
+        :root[data-reading-text-size="2x-large"] {
+            --reading-scale: 1.35;
+        }
+        :root[data-reading-text-size="3x-large"] {
+            --reading-scale: 1.5;
+        }
+        .reading-text,
+        .reading-text-supporting,
+        .reading-text-reference,
+        .reading-text-reference-secondary {
+            font-size: var(--reading-role-size);
+        }
+        .reading-text {
+            --reading-role-size: var(--reading-size-main);
+        }
+        .reading-text-supporting {
+            --reading-role-size: var(--reading-size-supporting);
+        }
+        .reading-text-reference {
+            --reading-role-size: var(--reading-size-reference);
+            color: var(--reading-color-reference);
+        }
+        .reading-text-reference-secondary {
+            --reading-role-size: var(--reading-size-reference-secondary);
+            color: var(--reading-color-reference-secondary);
+        }
     </style>
 </head>
 <body>
@@ -474,8 +519,8 @@
             <div class="word-popup" style="display: none; position: fixed; z-index: 1060; background: var(--bs-body-bg); border: 1px solid var(--bs-border-color); border-radius: 0.375rem; padding: 0.5rem 0.75rem; max-width: min(440px, calc(100vw - 1rem)); max-height: 50vh; overflow-y: auto; box-shadow: 0 0.5rem 1rem rgba(0,0,0,0.15);">
                 <div class="word-popup-word" style="font-weight: bold; margin-bottom: 0.25rem;"></div>
                 <div class="word-popup-meta small" style="display: none; margin-bottom: 0.25rem;"></div>
-                <div class="word-popup-def" style="margin-bottom: 0.25rem; font-size: 0.9rem;"></div>
-                <div class="word-popup-grammar small" style="color: var(--bs-secondary-color);"></div>
+                <div class="word-popup-def reading-text-supporting" style="margin-bottom: 0.25rem;"></div>
+                <div class="word-popup-grammar reading-text-supporting" style="color: var(--bs-secondary-color);"></div>
             </div>
         </template>
 
@@ -494,7 +539,7 @@
                             <div class="pane-content">
                                 <div class="row g-2 mb-2">
                                     <div class="col-11">
-                                        <textarea class="form-control form-control-sm" id="intent-textarea" rows="1" placeholder="Intent (e.g., be friendly, stern tone)..."></textarea>
+                                        <textarea class="form-control form-control-sm reading-text-supporting" id="intent-textarea" rows="1" placeholder="Intent (e.g., be friendly, stern tone)..."></textarea>
                                     </div>
                                     <div class="col-1 d-flex align-items-center justify-content-end">
                                         <button type="button" class="btn btn-sm btn-outline-secondary" id="quick-question-btn" title="Quick question">?</button>
@@ -511,7 +556,7 @@
                                             id="compose-reply-remove-btn" aria-label="Remove reply target"
                                             title="Remove reply target">×</button>
                                 </div>
-                                <textarea class="pane-textarea" id="source-textarea" placeholder="Type text to translate..."></textarea>
+                                <textarea class="pane-textarea reading-text" id="source-textarea" placeholder="Type text to translate..."></textarea>
                                 <div class="pane-toolbar mt-2">
                                     <div class="row g-2 align-items-center">
                                         <div class="col-auto">
@@ -576,8 +621,8 @@
                 </div>
             </div>
             <div class="translation-edit-area px-3 py-2" style="display: none; background: var(--bs-tertiary-bg); border-bottom: 1px solid var(--bs-border-color);">
-                <textarea class="form-control form-control-sm translation-edit-source mb-1" rows="5" placeholder="Edit text..."></textarea>
-                <textarea class="form-control form-control-sm translation-edit-intent mb-1" rows="1" placeholder="Intent (e.g., be friendly, stern tone)..."></textarea>
+                <textarea class="form-control form-control-sm translation-edit-source mb-1 reading-text" rows="5" placeholder="Edit text..."></textarea>
+                <textarea class="form-control form-control-sm translation-edit-intent mb-1 reading-text-supporting" rows="1" placeholder="Intent (e.g., be friendly, stern tone)..."></textarea>
                 <div class="d-flex justify-content-between align-items-center">
                     <button type="button" class="btn btn-sm btn-primary retranslate-btn">Retranslate</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary add-context-from-edit-btn"
@@ -594,11 +639,11 @@
                     <button type="button" class="btn btn-sm btn-outline-secondary translation-reply-remove-btn"
                             aria-label="Remove reply target" title="Remove reply target">×</button>
                 </div>
-                <div class="translation-reply-text small"></div>
-                <div class="translation-reply-secondary small text-secondary"></div>
+                <div class="translation-reply-text reading-text-reference"></div>
+                <div class="translation-reply-secondary reading-text-reference-secondary"></div>
             </div>
             <div class="row px-3">
-                <div class="col text-justify translation-source p-2" style="border-bottom: 1px solid var(--bs-border-color);"></div>
+                <div class="col text-justify translation-source p-2 reading-text-supporting" style="border-bottom: 1px solid var(--bs-border-color);"></div>
                 <div class="col-auto p-1 d-flex flex-column">
                     <button type="button" class="btn btn-sm btn-outline-secondary copy-source-btn" title="Copy to clipboard">📋</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary edit-toggle-btn mt-1" title="Edit">✏️</button>
@@ -666,11 +711,11 @@
                     <button type="button" class="btn btn-sm btn-outline-secondary translation-reply-remove-btn"
                             aria-label="Remove reply target" title="Remove reply target">×</button>
                 </div>
-                <div class="translation-reply-text small"></div>
-                <div class="translation-reply-secondary small text-secondary"></div>
+                <div class="translation-reply-text reading-text-reference"></div>
+                <div class="translation-reply-secondary reading-text-reference-secondary"></div>
             </div>
             <div class="row px-3">
-                <div class="col text-justify translation-source p-2" style="border-bottom: 1px solid var(--bs-border-color);"></div>
+                <div class="col text-justify translation-source p-2 reading-text-supporting" style="border-bottom: 1px solid var(--bs-border-color);"></div>
                 <div class="col-auto p-1 d-flex flex-column">
                     <button type="button" class="btn btn-sm btn-outline-secondary copy-source-btn" title="Copy to clipboard">📋</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary quick-question-btn mt-1" title="Ask about this">?</button>
@@ -732,10 +777,10 @@
                     <button type="button" class="btn btn-sm btn-outline-secondary remove-alternative-btn" title="Remove translation alternative">×</button>
                 </div>
             </div>
-            <div class="translation-thinking" style="display: none;">
+            <div class="translation-thinking reading-text-supporting" style="display: none;">
                 <div class="thinking-content"></div>
             </div>
-            <div class="translation-target text-justify"></div>
+            <div class="translation-target text-justify reading-text"></div>
             <div class="translation-spinner" style="display: none; padding: 1rem; text-align: center;">
                 <div class="spinner-border spinner-border-sm" role="status"></div>
                 <span style="margin-left: 0.5rem;">Translating...</span>
@@ -754,7 +799,7 @@
                 <div class="translation-section-column-model small text-secondary"></div>
                 <button type="button" class="btn btn-sm btn-outline-secondary section-column-regenerate-btn" style="display: none;" title="Regenerate section">↻</button>
             </div>
-            <div class="translation-section-column-body small text-justify"></div>
+            <div class="translation-section-column-body text-justify reading-text-supporting"></div>
         </div>
     </template>
 
@@ -779,10 +824,10 @@
                     <button type="button" class="btn btn-sm btn-outline-secondary remove-interpretation-btn" title="Remove interpretation alternative">×</button>
                 </div>
             </div>
-            <div class="translation-thinking" style="display: none; border: 1px solid var(--bs-border-color); border-radius: 0.25rem;">
+            <div class="translation-thinking reading-text-supporting" style="display: none; border: 1px solid var(--bs-border-color); border-radius: 0.25rem;">
                 <div class="thinking-content"></div>
             </div>
-            <div class="translation-interpretation small text-justify">
+            <div class="translation-interpretation text-justify reading-text-supporting">
                 <div class="interpretation-markdown"></div>
                 <span class="interpretation-raw"></span>
             </div>
@@ -793,7 +838,7 @@
             <div class="interpretation-error small text-danger" style="display: none;"></div>
             <div class="interpretation-followup mt-2" style="display: none;">
                 <div class="quick-question-history interpretation-followup-history"></div>
-                <div class="translation-thinking interpretation-followup-thinking my-2"
+                <div class="translation-thinking interpretation-followup-thinking my-2 reading-text-supporting"
                      style="border: 1px solid black; border-radius: 0.25rem; display: none;">
                     <div class="thinking-content interpretation-followup-thinking-content"></div>
                 </div>
@@ -801,7 +846,7 @@
                     <select class="form-select form-select-sm interpretation-followup-model-select" aria-label="Model for this follow-up question"></select>
                 </div>
                 <div class="d-flex gap-1 align-items-start">
-                    <textarea class="form-control form-control-sm interpretation-followup-input" rows="2" placeholder="Tell me more."></textarea>
+                    <textarea class="form-control form-control-sm interpretation-followup-input reading-text-supporting" rows="2" placeholder="Tell me more."></textarea>
                     <button type="button" class="btn btn-sm btn-outline-secondary interpretation-followup-ask-btn">Ask</button>
                 </div>
             </div>
@@ -848,22 +893,22 @@
                 </div>
             </div>
             <div class="row px-3">
-                <div class="col text-justify translation-source p-2 fst-italic" style="border-bottom: 1px solid var(--bs-border-color);"></div>
+                <div class="col text-justify translation-source p-2 fst-italic reading-text-supporting" style="border-bottom: 1px solid var(--bs-border-color);"></div>
                 <div class="col-auto p-1 d-flex flex-column">
                     <button type="button" class="btn btn-sm btn-outline-secondary copy-source-btn" title="Copy to clipboard">📋</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary edit-toggle-btn mt-1" title="Edit">✏️</button>
                 </div>
             </div>
             <div class="translation-edit-area px-3 py-2" style="display: none; background: var(--bs-tertiary-bg); border-bottom: 1px solid var(--bs-border-color);">
-                <textarea class="form-control form-control-sm translation-edit-source mb-1" rows="5" placeholder="Edit question..."></textarea>
+                <textarea class="form-control form-control-sm translation-edit-source mb-1 reading-text" rows="5" placeholder="Edit question..."></textarea>
                 <button type="button" class="btn btn-sm btn-primary retranslate-btn">Regenerate</button>
             </div>
-            <div class="translation-thinking" style="display: none;">
+            <div class="translation-thinking reading-text-supporting" style="display: none;">
                 <div class="thinking-content"></div>
             </div>
             <div class="row px-3">
                 <div class="col text-justify p-2">
-                    <div class="translation-target"></div>
+                    <div class="translation-target reading-text"></div>
                     <div class="translation-spinner" style="display: none; padding: 1rem; text-align: center;">
                         <div class="spinner-border spinner-border-sm" role="status"></div>
                         <span style="margin-left: 0.5rem;">Translating...</span>
@@ -899,9 +944,9 @@
                     <button type="button" class="btn btn-sm btn-outline-secondary delete-translation-btn ms-2" title="Delete message">✕</button>
                 </div>
             </div>
-            <div class="translation-source p-2"></div>
+            <div class="translation-source p-2 reading-text-supporting"></div>
             <div class="translation-edit-area px-3 py-2" style="display: none; background: var(--bs-tertiary-bg); border-top: 1px solid var(--bs-border-color);">
-                <textarea class="form-control form-control-sm translation-edit-source mb-1" rows="4" placeholder="Edit context..."></textarea>
+                <textarea class="form-control form-control-sm translation-edit-source mb-1 reading-text" rows="4" placeholder="Edit context..."></textarea>
                 <button type="button" class="btn btn-sm btn-primary save-context-btn">Save</button>
             </div>
         </div>
@@ -964,6 +1009,9 @@
                             </li>
                             <li class="nav-item" role="presentation">
                                 <button type="button" class="nav-link" id="cloud-sync-tab-btn" data-bs-toggle="tab" data-bs-target="#cloud-sync-content" role="tab" aria-controls="cloud-sync-content" aria-selected="false">Cloud Sync</button>
+                            </li>
+                            <li class="nav-item" role="presentation">
+                                <button type="button" class="nav-link" id="display-tab-btn" data-bs-toggle="tab" data-bs-target="#display-content" role="tab" aria-controls="display-content" aria-selected="false">Display</button>
                             </li>
                         </ul>
                         <div class="tab-content" id="settings-tab-content">
@@ -1398,6 +1446,40 @@
                                 </div>
                                 <div id="settings-cloud-sync-progress-text" class="text-muted small mt-1" style="display: none;"></div>
                             </div>
+                            <div class="tab-pane fade" id="display-content" role="tabpanel" aria-labelledby="display-tab-btn">
+                                <h6>Reading Text Size</h6>
+                                <p class="text-muted small mb-3">
+                                    Applies to text you read for information, not labels or controls. This preference is stored only on this device,
+                                    is not synced, and may differ between devices. Changes apply immediately; the Save button does not affect it.
+                                </p>
+                                <div class="row g-3 align-items-start">
+                                    <div class="col-md-4">
+                                        <label for="settings-reading-size" class="form-label">Reading text size</label>
+                                        <select id="settings-reading-size" class="form-select">
+                                            <option value="x-small">X-Small</option>
+                                            <option value="small">Small</option>
+                                            <option value="default" selected>Default</option>
+                                            <option value="large">Large</option>
+                                            <option value="x-large">X-Large</option>
+                                            <option value="2x-large">2X-Large</option>
+                                            <option value="3x-large">3X-Large</option>
+                                        </select>
+                                        <div id="settings-reading-size-status" class="form-text" aria-live="polite"></div>
+                                    </div>
+                                    <div class="col-md">
+                                        <div class="border rounded p-3" aria-label="Reading text size preview">
+                                            <div class="text-secondary small mb-2">Preview</div>
+                                            <div class="mb-2 reading-text">Main reading text scales with the selected size.</div>
+                                            <div class="mb-2 reading-text-supporting">Supporting information and explanations scale with it too.</div>
+                                            <div class="border-start ps-2">
+                                                <div class="text-secondary small">Replying to</div>
+                                                <div class="reading-text-reference">Quoted reply text stays slightly smaller and muted.</div>
+                                                <div class="reading-text-reference-secondary">Secondary quote text is quieter still.</div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
                     </div>
                     <div class="modal-footer">
@@ -1431,13 +1513,13 @@
                         </div>
                         <div class="modal-body">
                             <div class="quick-question-history"></div>
-                            <div class="translation-thinking my-2" style="border: 1px solid black; border-radius: 0.25rem; display: none;">
+                            <div class="translation-thinking my-2 reading-text-supporting" style="border: 1px solid black; border-radius: 0.25rem; display: none;">
                                 <div class="thinking-content"></div>
                             </div>
                             <div class="quick-question-model-row d-flex justify-content-end mb-1">
                                 <select class="form-select form-select-sm" id="quick-question-model-select" aria-label="Model for this question"></select>
                             </div>
-                            <textarea class="form-control" id="quick-question-input" rows="3" placeholder="How's this?"></textarea>
+                            <textarea class="form-control reading-text-supporting" id="quick-question-input" rows="3" placeholder="How's this?"></textarea>
                         </div>
                         <div class="modal-footer">
                             <button type="button" class="btn btn-secondary" id="quick-question-cancel-btn">Close</button>
@@ -1452,10 +1534,10 @@
         <template id="quick-question-history-item-template">
             <div class="quick-question-history-item">
                 <div class="d-flex align-items-baseline gap-2">
-                    <div class="quick-question-q text-secondary small mb-1"></div>
+                    <div class="quick-question-q text-secondary mb-1 reading-text-supporting"></div>
                     <span class="quick-question-model small text-secondary ms-auto"></span>
                 </div>
-                <div class="quick-question-a"></div>
+                <div class="quick-question-a reading-text"></div>
             </div>
         </template>
 
@@ -1521,14 +1603,14 @@
                                     <option value="input">Them</option>
                                     <option value="output">Me</option>
                                 </select>
-                                <textarea class="form-control form-control-sm" id="reply-picker-text" rows="2"
+                                <textarea class="form-control form-control-sm reading-text-supporting" id="reply-picker-text" rows="2"
                                           placeholder="Quote or describe the message being replied to…"
                                           aria-label="Quote or describe the message being replied to"></textarea>
                                 <button type="button" class="btn btn-sm btn-outline-secondary mt-1"
                                         id="reply-picker-use-text-btn" disabled>Use this quote</button>
                             </div>
 
-                            <div class="reply-picker-draft small mt-2" id="reply-picker-draft"></div>
+                            <div class="reply-picker-draft mt-2 reading-text-supporting" id="reply-picker-draft"></div>
                         </div>
                         <div class="modal-footer">
                             <button type="button" class="btn btn-sm btn-outline-danger me-auto"
@@ -1550,8 +1632,8 @@
                     <span class="reply-picker-item-role"></span>
                     <span class="reply-picker-item-time"></span>
                 </div>
-                <div class="reply-picker-item-text"></div>
-                <div class="reply-picker-item-secondary small text-secondary"></div>
+                <div class="reply-picker-item-text reading-text"></div>
+                <div class="reply-picker-item-secondary text-secondary reading-text-supporting"></div>
             </div>
         </template>
 
@@ -1710,7 +1792,7 @@
                             <!-- State: Streaming -->
                             <div class="background-update-streaming">
                                 <div class="background-update-status my-2 text-muted small" style="display: none;"></div>
-                                <div class="translation-thinking my-2" style="border: 1px solid black; border-radius: 0.25rem; display: none;">
+                                <div class="translation-thinking my-2 reading-text-supporting" style="border: 1px solid black; border-radius: 0.25rem; display: none;">
                                     <div class="thinking-content"></div>
                                 </div>
                                 <div class="background-update-content"></div>

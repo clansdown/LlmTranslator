@@ -12,12 +12,19 @@
  * │       ├── cloudSyncEnabled         ← Global sync toggle
  * │       └── cloudSyncDeleteRemote    ← Global delete-remote preference
  * │
- * └── translate/                       ← This app's namespace (app root)
+ * ├── credentials/                     ← Shared credentials
+ * │
+ * ├── translate-local/                 ← Device-local, app-specific data (not synced)
+ * │   └── preferences/
+ * │       └── display.json             ← This device's reading text size
+ * │
+ * └── translate/                       ← This app's namespace (app root, cloud synced)
  *     └── ...
  */
 
 export const APP_PREFIX: string = 'translate';
 export const CLOUD_PREFIX: string = 'cloud';
+export const LOCAL_APP_PREFIX: string = 'translate-local';
 export const CREDENTIALS_PREFIX: string = 'credentials';
 
 /** @type {boolean} */
@@ -175,6 +182,50 @@ export async function readCloudPreference(key: string): Promise<string | null> {
 export async function writeCloudPreference(key: string, value: string): Promise<void> {
     const cloudDir = await getCloudDirectory();
     const prefsDir = await ensureDirectory(cloudDir, 'preferences');
+    const fileHandle = await prefsDir.getFileHandle(key, { create: true });
+    const writable = await fileHandle.createWritable();
+    await writable.write(value);
+    await writable.close();
+}
+
+/**
+ * Gets this app's device-local directory handle (/translate-local/).
+ * This namespace is outside the cloud-synced app root and is never uploaded.
+ * @returns {Promise<FileSystemDirectoryHandle>} Device-local app directory handle
+ */
+export async function getLocalAppDirectory(): Promise<FileSystemDirectoryHandle> {
+    const root = await navigator.storage.getDirectory();
+    return await ensureDirectory(root, LOCAL_APP_PREFIX);
+}
+
+/**
+ * Reads an app-specific, device-local preference from /translate-local/preferences/.
+ * @param {string} key - Preference key (filename)
+ * @returns {Promise<string | null>} Preference value or null
+ */
+export async function readLocalAppPreference(key: string): Promise<string | null> {
+    try {
+        const localDir = await getLocalAppDirectory();
+        const prefsDir = await ensureDirectory(localDir, 'preferences');
+        const fileHandle = await prefsDir.getFileHandle(key);
+        const file = await fileHandle.getFile();
+        return await file.text();
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Writes an app-specific, device-local preference to /translate-local/preferences/.
+ * Does not journal, update the cloud manifest, or schedule sync.
+ * @param {string} key - Preference key (filename)
+ * @param {string} value - Value to store
+ * @returns {Promise<void>}
+ * @throws {Error} If the file cannot be written
+ */
+export async function writeLocalAppPreference(key: string, value: string): Promise<void> {
+    const localDir = await getLocalAppDirectory();
+    const prefsDir = await ensureDirectory(localDir, 'preferences');
     const fileHandle = await prefsDir.getFileHandle(key, { create: true });
     const writable = await fileHandle.createWritable();
     await writable.write(value);
