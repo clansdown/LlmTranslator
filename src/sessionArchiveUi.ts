@@ -1,13 +1,24 @@
 /**
- * Archived-conversations dialog and header controls.
+ * Archived-conversations dialog and archive/restore actions.
  */
 import { Modal } from 'bootstrap';
 import { getCurrentSessionId, loadSessionsList, saveCurrentSession, setCurrentSession, setSessionArchived } from './translation';
 import { partitionSessions } from './sessionListUi';
 import type { TranslationSession } from './types/session';
 
+/**
+ * Active archived-conversations dialog state, if open.
+ */
+interface ArchivedSessionsDialogState {
+    modal: Modal;
+    modalEl: HTMLElement;
+    listEl: HTMLElement;
+    emptyEl: HTMLElement;
+    onChanged?: () => void | Promise<void>;
+}
+
 /** Active archived-conversations dialog state, if open. */
-let archiveDialog: { modal: Modal; modalEl: HTMLElement; listEl: HTMLElement; emptyEl: HTMLElement } | null = null;
+let archiveDialog: ArchivedSessionsDialogState | null = null;
 
 /**
  * Formats a session's metadata for the archived list.
@@ -80,10 +91,14 @@ async function renderArchivedSessionsList(): Promise<void> {
  * @returns {Promise<void>}
  */
 async function openArchivedSession(sessionId: string): Promise<void> {
+    const onChanged = archiveDialog?.onChanged;
     await saveCurrentSession();
     await setCurrentSession(sessionId);
     if (archiveDialog) {
         archiveDialog.modal.hide();
+    }
+    if (onChanged) {
+        await onChanged();
     }
 }
 
@@ -93,15 +108,20 @@ async function openArchivedSession(sessionId: string): Promise<void> {
  * @returns {Promise<void>}
  */
 async function restoreArchivedSession(sessionId: string): Promise<void> {
+    const onChanged = archiveDialog?.onChanged;
     await setSessionArchived(sessionId, false);
     await renderArchivedSessionsList();
+    if (onChanged) {
+        await onChanged();
+    }
 }
 
 /**
  * Shows the archived-conversations dialog.
+ * @param {() => void | Promise<void>} [onChanged] - Callback invoked after open/restore actions
  * @returns {Promise<void>}
  */
-export async function showArchivedSessionsDialog(): Promise<void> {
+export async function showArchivedSessionsDialog(onChanged?: () => void | Promise<void>): Promise<void> {
     if (archiveDialog) return;
     const template = document.getElementById('archived-sessions-modal-template') as HTMLTemplateElement | null;
     if (!template) return;
@@ -114,7 +134,7 @@ export async function showArchivedSessionsDialog(): Promise<void> {
 
     document.body.appendChild(clone);
     const modal = new Modal(modalEl);
-    archiveDialog = { modal, modalEl, listEl, emptyEl };
+    archiveDialog = { modal, modalEl, listEl, emptyEl, onChanged: onChanged };
     modalEl.addEventListener('hidden.bs.modal', function(): void {
         if (archiveDialog?.modalEl === modalEl) {
             archiveDialog = null;
@@ -138,16 +158,22 @@ export async function refreshArchivedSessionsDialog(): Promise<void> {
 }
 
 /**
- * Handles archiving the currently open conversation.
- * @returns {Promise<void>}
+ * Archives one active conversation.
+ * @param {string} sessionId - Session id to archive
+ * @returns {Promise<boolean>} True when the archive flag was saved
  */
-async function handleArchiveCurrentSession(): Promise<void> {
-    const currentId = getCurrentSessionId();
-    if (!currentId || currentId === 'default') return;
+export async function archiveSession(sessionId: string): Promise<boolean> {
+    if (!sessionId || sessionId === 'default') return false;
     const sessions = await loadSessionsList();
-    const current = sessions.find(function(session: TranslationSession): boolean { return session.id === currentId; });
-    if (!current || current.archived) return;
-    await setSessionArchived(currentId, true);
+    const session = sessions.find(function(candidate: TranslationSession): boolean {
+        return candidate.id === sessionId;
+    });
+    if (!session || session.archived) return false;
+    const archived = await setSessionArchived(sessionId, true);
+    if (archived) {
+        await refreshArchivedSessionsDialog();
+    }
+    return archived;
 }
 
 /**
@@ -161,28 +187,12 @@ async function handleRestoreCurrentSession(): Promise<void> {
 }
 
 /**
- * Wires header archive/restore/browse controls. Safe to call once at startup.
+ * Wires the main-page archived banner restore control. Safe to call once at startup.
  * @returns {void}
  */
 export function initSessionArchiveUi(): void {
-    const archiveButton = document.getElementById('archive-session-btn') as HTMLButtonElement | null;
-    const archivedButton = document.getElementById('archived-sessions-btn') as HTMLButtonElement | null;
     const restoreButton = document.getElementById('restore-session-btn') as HTMLButtonElement | null;
 
-    if (archiveButton) {
-        archiveButton.addEventListener('click', function(): void {
-            handleArchiveCurrentSession().catch(function(error: unknown): void {
-                console.error('[sessionArchive] Failed to archive session:', error);
-            });
-        });
-    }
-    if (archivedButton) {
-        archivedButton.addEventListener('click', function(): void {
-            showArchivedSessionsDialog().catch(function(error: unknown): void {
-                console.error('[sessionArchive] Failed to open archived dialog:', error);
-            });
-        });
-    }
     if (restoreButton) {
         restoreButton.addEventListener('click', function(): void {
             handleRestoreCurrentSession().catch(function(error: unknown): void {

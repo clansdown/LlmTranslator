@@ -167,10 +167,15 @@ let historyScrollObserver: IntersectionObserver | null = null;
 let modelNameMap: Map<string, string> = new Map();
 
 /**
- * Temporary model override (not persisted)
+ * Temporary translation-only model override (not persisted)
  * @type {string | null}
  */
 let modelOverride: string | null = null;
+
+/**
+ * Temporary translation-only reasoning override (not persisted)
+ * @type {ReasoningLevel | null}
+ */
 let reasoningOverride: ReasoningLevel | null = null;
 
 /**
@@ -215,11 +220,21 @@ interface TranslationDomRefs {
     replyQuoteRemoveBtn: HTMLButtonElement | null;
     replyToBtn: HTMLButtonElement | null;
     alternativesContainer: HTMLElement | null;
+    alternativeTabsEl: HTMLElement | null;
+    alternativeTabRefs: Map<string, TranslationAlternativeTabRefs>;
     sectionTabs: Map<SectionTab, HTMLButtonElement>;
     sectionContentEl: HTMLElement | null;
     sectionBodies: Map<string, HTMLElement>;
     deleteBtn: HTMLButtonElement | null;
     saveContextBtn: HTMLButtonElement | null;
+}
+
+/**
+ * Captured DOM references for one translation alternative tab.
+ */
+interface TranslationAlternativeTabRefs {
+    root: HTMLElement;
+    button: HTMLButtonElement;
 }
 
 /**
@@ -310,6 +325,11 @@ const interpretationRefsMap: Map<string, InterpretationAlternativeRefs> = new Ma
  * Ephemeral selected section tab per translation.
  */
 const activeSectionByTranslation: Map<string, SectionTab> = new Map();
+
+/**
+ * Ephemeral selected translation alternative per translation, keyed by translation id -> entry id.
+ */
+const activeAlternativeByTranslation: Map<string, string> = new Map();
 
 /**
  * Ephemeral streaming state for an in-progress translation generation.
@@ -471,6 +491,20 @@ export function setModelOverrideOptions(models: Array<{id: string; name: string;
         option.value = model.id;
         option.textContent = formatModelOptionLabel(model);
         overrideSelect.appendChild(option);
+    }
+
+    if (modelOverride) {
+        const overrideStillAvailable = models.some(function(model): boolean {
+            return model.id === modelOverride;
+        });
+        if (overrideStillAvailable) {
+            overrideSelect.value = modelOverride;
+        } else {
+            modelOverride = null;
+            overrideSelect.value = '';
+        }
+    } else {
+        overrideSelect.value = '';
     }
 }
 
@@ -635,7 +669,6 @@ function getQuickQuestionReasoningToUse(session: TranslationSession | null): Rea
  * @returns {string | null} The model ID to use
  */
 function getQuestionModelToUse(session: TranslationSession | null): string | null {
-    if (modelOverride) return modelOverride;
     if (session?.questionModel) return session.questionModel;
     if (config?.defaultQuestionModel) return config.defaultQuestionModel;
     if (session?.model) return session.model;
@@ -648,7 +681,6 @@ function getQuestionModelToUse(session: TranslationSession | null): string | nul
  * @returns {ReasoningLevel} Reasoning level to use
  */
 function getQuestionReasoningToUse(session: TranslationSession | null): ReasoningLevel {
-    if (reasoningOverride != null) return reasoningOverride;
     if (session?.questionReasoning) return session.questionReasoning;
     return config?.defaultQuestionReasoning ?? 'none';
 }
@@ -2906,6 +2938,112 @@ function getAlternativeModelLabel(model: string, modelName: string): string {
 }
 
 /**
+ * Resolves the active translation alternative for a message, falling back to primary/first.
+ * @param {Translation} translation - Owning translation
+ * @returns {TranslationEntry | null} Active alternative, or null when none exist
+ */
+function resolveActiveAlternative(translation: Translation): TranslationEntry | null {
+    const currentId = activeAlternativeByTranslation.get(translation.id);
+    let activeEntry: TranslationEntry | undefined;
+    if (currentId) {
+        activeEntry = translation.entries.find(function(entry: TranslationEntry): boolean {
+            return entry.id === currentId;
+        });
+    }
+    if (!activeEntry) {
+        activeEntry = getPrimaryAlternative(translation) ?? translation.entries[0];
+    }
+    if (!activeEntry) return null;
+    activeAlternativeByTranslation.set(translation.id, activeEntry.id);
+    return activeEntry;
+}
+
+/**
+ * Selects the active translation alternative tab for a message and rerenders it.
+ * @param {string} translationId - Translation id
+ * @param {string} entryId - Alternative entry id to select
+ * @returns {void}
+ */
+function setActiveAlternativeTab(translationId: string, entryId: string): void {
+    const translation = allTranslations.find(function(t) { return t.id === translationId; });
+    if (!translation) return;
+    ensureEntries(translation);
+    const entry = getAlternativeById(translation, entryId);
+    if (!entry) return;
+    activeAlternativeByTranslation.set(translationId, entryId);
+    updateTranslationItem(translation);
+}
+
+/**
+ * Gets the tab label for a translation alternative, disambiguating duplicate model labels.
+ * @param {Translation} translation - Owning translation
+ * @param {TranslationEntry} entry - Alternative to label
+ * @returns {string} Tab label
+ */
+function getAlternativeTabLabel(translation: Translation, entry: TranslationEntry): string {
+    const baseLabel = getAlternativeModelLabel(entry.model, entry.modelName);
+    const duplicateCount = translation.entries.filter(function(candidate: TranslationEntry): boolean {
+        return getAlternativeModelLabel(candidate.model, candidate.modelName) === baseLabel;
+    }).length;
+    if (duplicateCount <= 1) return baseLabel;
+    const position = translation.entries.findIndex(function(candidate: TranslationEntry): boolean {
+        return candidate.id === entry.id;
+    });
+    return `${baseLabel} (#${position + 1})`;
+}
+
+/**
+ * Syncs the translation alternative tab strip for an input/output item.
+ * @param {Translation} translation - Owning translation
+ * @param {TranslationDomRefs} refs - Message-level refs
+ * @returns {void}
+ */
+function syncTranslationAlternativeTabs(translation: Translation, refs: TranslationDomRefs): void {
+    const container = refs.alternativeTabsEl;
+    if (!container) return;
+    ensureEntries(translation);
+    const activeEntry = resolveActiveAlternative(translation);
+    const currentIds = new Set(translation.entries.map(function(entry: TranslationEntry): string { return entry.id; }));
+
+    for (const [entryId, tabRefs] of Array.from(refs.alternativeTabRefs.entries())) {
+        if (!currentIds.has(entryId)) {
+            tabRefs.root.remove();
+            refs.alternativeTabRefs.delete(entryId);
+        }
+    }
+
+    container.hidden = translation.entries.length <= 1;
+    const template = document.getElementById('translation-alternative-tab-template') as HTMLTemplateElement | null;
+    if (!template) return;
+    const translationId = translation.id;
+
+    for (const entry of translation.entries) {
+        let tabRefs = refs.alternativeTabRefs.get(entry.id);
+        if (!tabRefs) {
+            const clone = template.content.cloneNode(true) as DocumentFragment;
+            const root = clone.firstElementChild as HTMLElement;
+            const button = root.querySelector('.translation-alternative-tab') as HTMLButtonElement | null;
+            if (!button) continue;
+            root.dataset.entryId = entry.id;
+            const entryId = entry.id;
+            button.addEventListener('click', function(): void {
+                setActiveAlternativeTab(translationId, entryId);
+            });
+            container.appendChild(clone);
+            tabRefs = { root: root, button: button };
+            refs.alternativeTabRefs.set(entry.id, tabRefs);
+        }
+        const label = getAlternativeTabLabel(translation, entry);
+        tabRefs.button.textContent = label;
+        tabRefs.button.title = label;
+        const selected = activeEntry?.id === entry.id;
+        tabRefs.button.classList.toggle('active', selected);
+        tabRefs.button.setAttribute('aria-selected', selected ? 'true' : 'false');
+        tabRefs.button.tabIndex = selected ? 0 : -1;
+    }
+}
+
+/**
  * Creates the captured DOM refs for one translation alternative column.
  * @param {Translation} translation - Owning translation
  * @param {TranslationEntry} entry - Alternative to render
@@ -3053,6 +3191,7 @@ function syncTranslationAlternativeColumns(translation: Translation, refs: Trans
     const container = refs.alternativesContainer;
     if (!container) return;
     ensureEntries(translation);
+    const activeEntry = resolveActiveAlternative(translation);
     const currentIds = new Set(translation.entries.map(function(entry: TranslationEntry): string { return entry.id; }));
 
     for (const child of Array.from(container.children)) {
@@ -3071,6 +3210,7 @@ function syncTranslationAlternativeColumns(translation: Translation, refs: Trans
             container.appendChild(altRefs.element);
         }
         updateTranslationAlternativeContent(translation, entry, altRefs);
+        altRefs.element.hidden = entry.id !== activeEntry?.id;
     }
 }
 
@@ -3345,10 +3485,12 @@ function renderActiveSection(translation: Translation, refs: TranslationDomRefs)
     content.innerHTML = '';
     refs.sectionBodies.clear();
 
+    const activeEntry = resolveActiveAlternative(translation);
+
     if (tab === 'interpretation') {
         content.classList.remove('translation-section-columns');
-        for (const entry of translation.entries) {
-            renderInterpretationGroup(translation, entry, content);
+        if (activeEntry) {
+            renderInterpretationGroup(translation, activeEntry, content);
         }
         return;
     }
@@ -3356,7 +3498,7 @@ function renderActiveSection(translation: Translation, refs: TranslationDomRefs)
     content.classList.add('translation-section-columns');
     const entries: TranslationEntry[] = translation.pill === 'input' && (tab === 'literal' || tab === 'words')
         ? [getSourceSectionsEntry(translation)].filter(function(entry: TranslationEntry | null): entry is TranslationEntry { return entry !== null; })
-        : translation.entries;
+        : (activeEntry ? [activeEntry] : []);
     const sharedSource = translation.pill === 'input' && (tab === 'literal' || tab === 'words');
 
     for (const entry of entries) {
@@ -3499,6 +3641,7 @@ function updateMessageItemContent(translation: Translation, refs: TranslationDom
     if (refs.charCountEl) {
         refs.charCountEl.textContent = `(${primary.source.length}/${primary.translation.length})`;
     }
+    syncTranslationAlternativeTabs(translation, refs);
     syncTranslationAlternativeColumns(translation, refs);
     renderActiveSection(translation, refs);
     if (refs.sectionsArea && refs.toggleSectionsBtn) {
@@ -3558,6 +3701,7 @@ function disposeAlternativeDomState(entryId: string): void {
 function disposeTranslationDomState(translation: Translation): void {
     domRefsMap.delete(translation);
     activeSectionByTranslation.delete(translation.id);
+    activeAlternativeByTranslation.delete(translation.id);
     const entries = translation.entries ?? [];
     for (const entry of entries) {
         disposeAlternativeDomState(entry.id);
@@ -3727,6 +3871,8 @@ function renderTranslationItem(container: HTMLElement, translation: Translation,
             replyQuoteRemoveBtn: element.querySelector('.translation-reply-remove-btn') as HTMLButtonElement | null,
             replyToBtn: element.querySelector('.reply-to-btn') as HTMLButtonElement | null,
             alternativesContainer: element.querySelector('.translation-alternatives-container') as HTMLElement | null,
+            alternativeTabsEl: element.querySelector('.translation-alternative-tabs') as HTMLElement | null,
+            alternativeTabRefs: new Map<string, TranslationAlternativeTabRefs>(),
             sectionTabs: sectionTabs,
             sectionContentEl: element.querySelector('.translation-section-content') as HTMLElement | null,
             sectionBodies: new Map<string, HTMLElement>(),
@@ -4022,6 +4168,7 @@ function clearRuntimeStateForSessionChange(): void {
     autoSectionsStarted.clear();
     followupThreads.clear();
     activeSectionByTranslation.clear();
+    activeAlternativeByTranslation.clear();
     domRefsMap.clear();
     alternativeRefsMap.clear();
     interpretationGroupRefsMap.clear();
@@ -4174,6 +4321,7 @@ export async function addTranslationAlternative(translationId: string, model: st
     });
     entry.status = 'streaming';
     translation.entries.push(entry);
+    activeAlternativeByTranslation.set(translationId, entry.id);
     updateTranslationItem(translation);
     await saveSessionTranslation(currentSessionId, translation);
     const systemPrompt = translation.pill === 'input' ? INPUT_SYSTEM_PROMPT : OUTPUT_SYSTEM_PROMPT;
@@ -4234,6 +4382,7 @@ export async function removeTranslationAlternative(translationId: string, entryI
     ensureEntries(translation);
     const index = translation.entries.findIndex(function(entry: TranslationEntry): boolean { return entry.id === entryId; });
     if (index === -1 || translation.entries.length <= 1) return;
+    const wasActive = activeAlternativeByTranslation.get(translationId) === entryId;
     const entry = translation.entries[index];
     cancelJobsForAlternative(entry.id, true);
     for (const interpretation of entry.interpretations) {
@@ -4251,6 +4400,10 @@ export async function removeTranslationAlternative(translationId: string, entryI
         next.wordPending = false;
     }
     translation.entries.splice(index, 1);
+    if (wasActive) {
+        const neighbor = translation.entries[Math.min(index, translation.entries.length - 1)];
+        if (neighbor) activeAlternativeByTranslation.set(translationId, neighbor.id);
+    }
     disposeAlternativeDomState(entry.id);
     interpretationGroupRefsMap.delete(entry.id);
     ensureEntries(translation);
@@ -4310,6 +4463,7 @@ export async function retranslateFromEdit(translationId: string, newSource: stri
     translation.error = null;
     translation.entries = [newEntry];
     translation.activeEntryIndex = 0;
+    activeAlternativeByTranslation.set(translationId, newEntry.id);
     syncTopLevelFromPrimary(translation);
     updateTranslationItem(translation);
     const systemPrompt = translation.pill === 'input' ? INPUT_SYSTEM_PROMPT : OUTPUT_SYSTEM_PROMPT;

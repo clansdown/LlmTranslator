@@ -56,15 +56,13 @@ export function populateActiveSessionSelector(selector: HTMLSelectElement, sessi
 }
 
 /**
- * Updates the archived-session banner and archive/restore header button state.
+ * Updates the archived-session banner shown when viewing an archived conversation.
  * @param {TranslationSession | null} currentSession - Current session metadata, or null if missing
  * @returns {void}
  */
 export function updateSessionArchiveHeader(currentSession: TranslationSession | null): void {
     const banner = document.getElementById('session-archived-banner') as HTMLElement | null;
     const bannerName = document.getElementById('archived-session-name') as HTMLElement | null;
-    const archiveButton = document.getElementById('archive-session-btn') as HTMLButtonElement | null;
-    const archivedButton = document.getElementById('archived-sessions-btn') as HTMLButtonElement | null;
 
     const isArchived = Boolean(currentSession && currentSession.id !== 'default' && currentSession.archived);
     if (banner) {
@@ -72,13 +70,5 @@ export function updateSessionArchiveHeader(currentSession: TranslationSession | 
     }
     if (bannerName) {
         bannerName.textContent = currentSession?.name ?? '';
-    }
-    if (archiveButton) {
-        const canArchive = Boolean(currentSession) && currentSession?.id !== 'default' && !isArchived;
-        archiveButton.disabled = !canArchive;
-        archiveButton.title = isArchived ? 'Conversation is already archived' : (currentSession?.id === 'default' ? 'Cannot archive default conversation' : 'Archive conversation');
-    }
-    if (archivedButton) {
-        archivedButton.title = 'View archived conversations';
     }
 }

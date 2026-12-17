@@ -194,10 +194,21 @@
             background-color: var(--bs-info-border-subtle);
         }
         .translation-alternatives-container {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-            gap: 0.75rem;
-            align-items: start;
+            display: block;
+        }
+        .translation-alternative-tabs {
+            flex-wrap: wrap;
+        }
+        .translation-alternative-tabs[hidden] {
+            display: none;
+        }
+        .translation-alternative-tabs .nav-link {
+            padding: 0.25rem 0.5rem;
+            font-size: 0.75rem;
+            max-width: 16rem;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
         .translation-alternative {
             border: 1px solid var(--bs-border-color);
@@ -205,11 +216,11 @@
             padding: 0.5rem;
             min-width: 0;
         }
+        .translation-alternative[hidden] {
+            display: none;
+        }
         .translation-section-columns {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-            gap: 0.75rem;
-            align-items: start;
+            display: block;
         }
         .translation-section-column {
             min-width: 0;
@@ -420,12 +431,6 @@
                 <div class="col-auto">
                     <button type="button" class="btn btn-outline-secondary btn-sm" id="new-session-btn" title="New conversation">+</button>
                 </div>
-                <div class="col-auto">
-                    <button type="button" class="btn btn-outline-secondary btn-sm" id="archive-session-btn" title="Archive conversation">Archive</button>
-                </div>
-                <div class="col-auto">
-                    <button type="button" class="btn btn-outline-secondary btn-sm" id="archived-sessions-btn" title="View archived conversations">Archived</button>
-                </div>
                 <div class="col">
                     <select class="form-select form-select-sm" id="session-selector" aria-label="Conversation selection">
                     </select>
@@ -601,7 +606,10 @@
                             aria-label="Reply to…" title="Reply to…">↩</button>
                 </div>
             </div>
-            <div class="translation-alternatives-container px-3 py-2"></div>
+            <div class="translation-alternatives-area px-3 py-2">
+                <div class="nav nav-tabs translation-alternative-tabs mb-2" role="tablist" aria-label="Translation alternatives"></div>
+                <div class="translation-alternatives-container"></div>
+            </div>
             <div class="translation-sections-area">
                 <div class="row g-1 align-items-center px-3 py-1" style="border-top: 1px solid var(--bs-border-color);">
                     <div class="col translation-sections-tabs-col">
@@ -670,7 +678,10 @@
                             aria-label="Reply to…" title="Reply to…">↩</button>
                 </div>
             </div>
-            <div class="translation-alternatives-container px-3 py-2"></div>
+            <div class="translation-alternatives-area px-3 py-2">
+                <div class="nav nav-tabs translation-alternative-tabs mb-2" role="tablist" aria-label="Translation alternatives"></div>
+                <div class="translation-alternatives-container"></div>
+            </div>
             <div class="translation-sections-area">
                 <div class="row g-1 align-items-center px-3 py-1" style="border-top: 1px solid var(--bs-border-color);">
                     <div class="col translation-sections-tabs-col">
@@ -697,6 +708,13 @@
                     <div class="translation-section-content p-2 small text-justify"></div>
                 </div>
             </div>
+        </div>
+    </template>
+
+    <!-- translation-alternative-tab-template: Tab for selecting a translation alternative -->
+    <template id="translation-alternative-tab-template">
+        <div class="nav-item" role="presentation">
+            <button type="button" class="nav-link translation-alternative-tab" role="tab" aria-selected="false"></button>
         </div>
     </template>
 
@@ -1097,9 +1115,11 @@
                                                 <select id="settings-session-list" class="form-select">
                                                 </select>
                                             </div>
-                                            <div class="col-auto">
+                                            <div class="col-auto d-flex flex-wrap gap-1 justify-content-end">
+                                                <button type="button" class="btn btn-outline-secondary btn-sm" id="settings-archive-session-btn" disabled title="Archive this conversation">Archive</button>
+                                                <button type="button" class="btn btn-outline-secondary btn-sm" id="settings-archived-sessions-btn" title="View archived conversations">Archived</button>
                                                 <button type="button" class="btn btn-outline-primary btn-sm" id="settings-new-session-btn">New</button>
-                                                <button type="button" class="btn btn-outline-danger btn-sm ms-1" id="settings-delete-session-btn" disabled title="Delete this conversation">Delete</button>
+                                                <button type="button" class="btn btn-outline-danger btn-sm" id="settings-delete-session-btn" disabled title="Delete this conversation">Delete</button>
                                             </div>
                                         </div>
                                     </div>

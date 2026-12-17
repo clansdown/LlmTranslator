@@ -14,6 +14,7 @@ import * as cloudSync from './cloudSync';
 import { showBackgroundUpdateModal } from './backgroundUpdate';
 import { resolveEffectiveModel } from './defaultModels';
 import { partitionSessions, populateActiveSessionSelector, updateSessionArchiveHeader } from './sessionListUi';
+import { archiveSession, showArchivedSessionsDialog } from './sessionArchiveUi';
 import { STATE } from './state';
 import type { Config } from './types/config';
 import type { VisionModel } from './types/api';
@@ -82,6 +83,8 @@ interface SettingsReferences {
     sessionTheirLanguageSelect: HTMLSelectElement;
     sessionMyLanguageSelect: HTMLSelectElement;
     deleteSessionButton: HTMLButtonElement;
+    archiveSessionButton: HTMLButtonElement;
+    archivedSessionsButton: HTMLButtonElement;
     newSessionButton: HTMLButtonElement;
     saveSessionButton: HTMLButtonElement;
     modelsTabSearchInput: HTMLInputElement;
@@ -225,6 +228,8 @@ function openSettingsModal(): void {
             sessionTheirLanguageSelect: settingsModalElement.querySelector('#settings-session-their-language') as HTMLSelectElement,
             sessionMyLanguageSelect: settingsModalElement.querySelector('#settings-session-my-language') as HTMLSelectElement,
             deleteSessionButton: settingsModalElement.querySelector('#settings-delete-session-btn') as HTMLButtonElement,
+            archiveSessionButton: settingsModalElement.querySelector('#settings-archive-session-btn') as HTMLButtonElement,
+            archivedSessionsButton: settingsModalElement.querySelector('#settings-archived-sessions-btn') as HTMLButtonElement,
             newSessionButton: settingsModalElement.querySelector('#settings-new-session-btn') as HTMLButtonElement,
             saveSessionButton: settingsModalElement.querySelector('#settings-save-session-btn') as HTMLButtonElement,
             modelsTabSearchInput: settingsModalElement.querySelector('#settings-models-search') as HTMLInputElement,
@@ -314,10 +319,29 @@ function setupEventListeners(): void {
         selectedSessionIdInModal = selectedId || null;
         loadSessionIntoEditor(selectedId);
         updateDeleteSessionButton();
+        updateArchiveSessionButton();
     });
 
     refs.deleteSessionButton.addEventListener('click', async function() {
         await deleteSelectedSession();
+    });
+
+    refs.archiveSessionButton.addEventListener('click', async function() {
+        try {
+            await archiveSelectedSession();
+        } catch (error) {
+            console.error('[settings] Failed to archive session:', error);
+            ui.displayError('Failed to archive conversation');
+        }
+    });
+
+    refs.archivedSessionsButton.addEventListener('click', async function() {
+        try {
+            await showArchivedSessionsDialog(refreshConversationListAfterArchiveChange);
+        } catch (error) {
+            console.error('[settings] Failed to open archived sessions:', error);
+            ui.displayError('Failed to open archived conversations');
+        }
     });
 
     refs.newSessionButton.addEventListener('click', async function() {
@@ -328,6 +352,7 @@ function setupEventListeners(): void {
         refs!.sessionListSelect.value = newSessionId;
         selectedSessionIdInModal = newSessionId;
         loadSessionIntoEditor(newSessionId);
+        updateArchiveSessionButton();
         await refreshSessionSelector();
     });
 
@@ -578,7 +603,7 @@ function populateCloudSyncSettings(): void {
         refs.cloudSyncStatusDiv.textContent = 'Syncing...';
         refs.cloudSyncNowButton.disabled = true;
     } else if (STATE.cloudSync.needsReauth) {
-        refs.cloudSyncStatusDiv.textContent = 'Session expired — click Log in in the toolbar';
+        refs.cloudSyncStatusDiv.textContent = 'Session expired — sign in from the toolbar';
         refs.cloudSyncNowButton.disabled = false;
     } else if (STATE.cloudSync.lastError) {
         refs.cloudSyncStatusDiv.textContent = 'Error: ' + STATE.cloudSync.lastError;
@@ -1595,6 +1620,7 @@ async function renderSessionList(): Promise<void> {
     }
 
     updateDeleteSessionButton();
+    updateArchiveSessionButton();
 }
 
 /**
@@ -1683,6 +1709,26 @@ function updateDeleteSessionButton(): void {
         refs.deleteSessionButton.title = 'Cannot delete default session';
     } else {
         refs.deleteSessionButton.title = 'Delete this session';
+    }
+}
+
+/**
+ * Updates the archive session button state for the selected conversation.
+ * @returns {void}
+ */
+function updateArchiveSessionButton(): void {
+    if (!refs) return;
+
+    const hasSelection = Boolean(selectedSessionIdInModal);
+    const isDefault = selectedSessionIdInModal === 'default';
+    refs.archiveSessionButton.disabled = !hasSelection || isDefault;
+
+    if (isDefault) {
+        refs.archiveSessionButton.title = 'Cannot archive default conversation';
+    } else if (!hasSelection) {
+        refs.archiveSessionButton.title = 'No conversation selected';
+    } else {
+        refs.archiveSessionButton.title = 'Archive conversation';
     }
 }
 
@@ -1874,6 +1920,42 @@ async function deleteSelectedSession(): Promise<void> {
     }
 
     await renderSessionList();
+    await refreshSessionSelector();
+}
+
+/**
+ * Archives the selected conversation and updates Settings and main-page state.
+ * @returns {Promise<void>}
+ */
+async function archiveSelectedSession(): Promise<void> {
+    if (!refs || !selectedSessionIdInModal) {
+        ui.displayError('No session selected');
+        return;
+    }
+    if (selectedSessionIdInModal === 'default') {
+        ui.displayError('Cannot archive the default session');
+        return;
+    }
+
+    const sessionId = selectedSessionIdInModal;
+    const archived = await archiveSession(sessionId);
+    if (!archived) {
+        ui.displayError('Failed to archive session');
+        return;
+    }
+
+    await renderSessionList();
+    updateArchiveSessionButton();
+    await refreshSessionSelector();
+}
+
+/**
+ * Refreshes the Settings conversation list after an archived-dialog action.
+ * @returns {Promise<void>}
+ */
+async function refreshConversationListAfterArchiveChange(): Promise<void> {
+    await renderSessionList();
+    updateArchiveSessionButton();
     await refreshSessionSelector();
 }
 
